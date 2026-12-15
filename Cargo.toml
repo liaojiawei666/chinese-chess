@@ -2,8 +2,8 @@
 resolver = "2"
 members = [
     "engine",
-    "datagen",
     "play_gui",
+    "trainer/decoder",
 ]
 [workspace.package]
 version = "0.1.0"

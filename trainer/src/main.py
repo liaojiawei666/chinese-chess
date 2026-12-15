@@ -1,86 +1,65 @@
-#!/usr/bin/env python3
-"""训练主循环入口：消费 datagen 产的样本分片，训练 PolicyValueNet，版本化导出 ONNX 权重。
-
-用法：
-    cd trainer && uv run python src/main.py --config ../config.json
-    cd trainer && uv run python src/main.py --config ../config.json --idle-poll-limit 3
-"""
-
-from __future__ import annotations
-
-import argparse
-import logging
-from pathlib import Path
+import multiprocessing
+from contextlib import contextmanager
+from threading import Thread
 
 import torch
 
-from config import load_config
-from loop import run_training_loop
-from model_io import ModelIO
+import config as cfg
+import inference
+from engine import start_engine
+from evaluation import background_evaluation
 from network import PolicyValueNet
-from shard_io import ShardSource
-
-logger = logging.getLogger(__name__)
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True, help="配置文件路径")
-    parser.add_argument("--idle-poll-limit", type=int, default=None)
-    parser.add_argument("--poll-interval", type=float, default=1.0)
-    parser.add_argument("--log-interval", type=int, default=50)
-    return parser.parse_args()
+from train import train
+from train_sample import SampleSource
 
 
-def resolve_device(name: str) -> torch.device:
-    if name == "auto":
-        if torch.cuda.is_available():
-            return torch.device("cuda")
-        if torch.backends.mps.is_available():
-            return torch.device("mps")
-        return torch.device("cpu")
-    return torch.device(name)
+def run(options: cfg.RunConfig):
+    options.apply()
+    cfg.TRAINING_PHASE = "supervised" if options.supervised else "reinforcement"
+    config = options.selfplay()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    dtype = torch.bfloat16 if use_bf16 else torch.float32
+    context = multiprocessing.get_context("spawn")
+    stopping = context.Event()
+    # 累计推理批次数、局面数，供训练进程计算区间平均批大小。
+    inference_totals = context.Array("q", 2)
 
+    @contextmanager
+    def live_source():
+        cfg.TRAINING_PHASE = "reinforcement"
+        with start_engine(config) as (runtime, engine):
+            assert isinstance(runtime, cfg.SelfplayConfig)
+            worker = context.Process(
+                target=inference.run,
+                args=(runtime.inference, device, dtype, options, stopping, inference_totals),
+            )
+            worker.start()
 
-def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-    args = parse_args()
-    config = load_config(args.config)
-    device = resolve_device(config.device)
+            def monitor_inference():
+                # 推理进程在连接前退出时，也要让等待训练样本的线程解除阻塞。
+                worker.join()
+                if worker.exitcode and engine.poll() is None:
+                    engine.terminate()
 
-    net = PolicyValueNet(config.network)
-    optimizer = torch.optim.Adam(
-        net.parameters(),
-        lr=config.train.learning_rate,
-        weight_decay=config.train.weight_decay,
-    )
+            monitor = Thread(target=monitor_inference)
+            monitor.start()
+            try:
+                yield runtime.train_sample_socket
+                if worker.exitcode or engine.poll() not in (None, 0):
+                    raise RuntimeError("自对弈进程异常退出")
+            finally:
+                stopping.set()
+                engine.terminate()
+                monitor.join(timeout=5)
+                if monitor.is_alive():
+                    worker.kill()
+                    monitor.join()
 
-    source = ShardSource(config.datagen.samples_dir)
-    model_io = ModelIO(
-        config.datagen.models_dir,
-        keep_recent=3,
-    )
-
-    stats = run_training_loop(
-        config,
-        net,
-        optimizer,
-        source,
-        model_io,
-        device=device,
-        idle_poll_limit=args.idle_poll_limit,
-        poll_interval_s=args.poll_interval,
-        log_interval=args.log_interval,
-    )
-    logger.info(
-        "loop done: steps=%d shards=%d samples=%d last_loss=%.4f latest_model_version=%s",
-        stats.steps, stats.shards_consumed, stats.samples_seen,
-        stats.last_loss, model_io.latest_version(),
-    )
+    source = SampleSource(live_source, options.supervised)
+    with background_evaluation(options, device, dtype) as submit:
+        train(PolicyValueNet(), device, dtype, source, submit, inference_totals)
 
 
 if __name__ == "__main__":
-    main()
+    run(cfg.parse_args())

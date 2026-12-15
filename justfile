@@ -1,3 +1,4 @@
+set positional-arguments
 # Chinese Chess AlphaZero — Build & Run Recipes
 # Usage: just <recipe> [config=config.json]
 
@@ -9,43 +10,33 @@ cuda_ld := justfile_directory() / "trainer/.venv/lib/python*/site-packages/nvidi
 
 # ── Full Pipeline ──
 
-# Start the complete training pipeline: export model → trainer + datagen
-train:
+# Start the trainer and the Rust selfplay process with Python inference.
+train *args: build-decoder
+    cargo build --release -p engine
+    cd trainer && uv run python src/main.py "$@"
+
+# Build the extension against the same interpreter that runs inference.
+build-decoder: sync
     #!/usr/bin/env bash
     set -euo pipefail
-    export LD_LIBRARY_PATH="$(echo {{cuda_ld}} | tr ' ' ':')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    mkdir -p local/logs
-    echo "=== Step 1: Export initial model (if needed) ==="
-    ( cd trainer && uv run python src/export_model.py --config "../{{config}}" )
-    echo "=== Step 2: Start trainer (background) -> local/logs/trainer.log ==="
-    ( cd trainer && uv run python src/main.py --config "../{{config}}" ) > local/logs/trainer.log 2>&1 &
-    TRAINER_PID=$!
-    echo "=== Step 3: Start datagen (background) -> local/logs/datagen.log ==="
-    cargo run --release -p datagen -- "{{config}}" > local/logs/datagen.log 2>&1 &
-    DATAGEN_PID=$!
-    echo "trainer PID=$TRAINER_PID -> local/logs/trainer.log"
-    echo "datagen PID=$DATAGEN_PID -> local/logs/datagen.log"
-    echo "查看日志: tail -f local/logs/datagen.log   |   tail -f local/logs/trainer.log"
-    echo "Press Ctrl+C to stop both."
-    trap "kill $TRAINER_PID $DATAGEN_PID 2>/dev/null; exit" INT TERM
-    wait $TRAINER_PID $DATAGEN_PID
+    python="$PWD/trainer/.venv/bin/python"
+    PYO3_PYTHON="$python" cargo build --locked --release -p chess-decode
+    "$python" - <<'PY'
+    import shutil
+    import sys
+    import sysconfig
+    from pathlib import Path
 
-# ── Individual Components ──
+    library = {"linux": "libchess_decode.so", "darwin": "libchess_decode.dylib"}[sys.platform]
+    destination = Path(sysconfig.get_path("platlib")) / ("chess_decode" + sysconfig.get_config_var("EXT_SUFFIX"))
+    temporary = destination.with_suffix(".tmp")
+    shutil.copyfile(Path("local/target/release") / library, temporary)
+    temporary.replace(destination)
+    PY
 
-# Run only the datagen (self-play data generation)
-datagen:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export LD_LIBRARY_PATH="$(echo {{cuda_ld}} | tr ' ' ':')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    cargo run --release -p datagen -- "{{config}}"
-
-# Run only the trainer (consumes shards, exports models)
-trainer:
-    cd trainer && uv run python src/main.py --config "../{{config}}"
-
-# Export an initial random-weights ONNX model (bootstrap)
-export-model:
-    cd trainer && uv run python src/export_model.py --config "../{{config}}"
+# 查看训练及评估指标。
+tensorboard:
+    cd trainer && uv run tensorboard --logdir ../local/runs
 
 # Launch human-vs-AI GUI (reads latest model from models_dir)
 play:
@@ -63,14 +54,14 @@ play:
 
 # ── Testing ──
 
-# Run all tests (Rust + Python)
+# Run the engine and trainer tests
 test:
-    cargo test --workspace
+    cargo test -p engine
     cd trainer && uv run pytest
 
 # Run only Rust tests
 test-rust:
-    cargo test --workspace
+    cargo test -p engine
 
 # Run only Python tests
 test-python:
@@ -78,9 +69,9 @@ test-python:
 
 # ── Build ──
 
-# Build all Rust crates in release mode
+# Build the training engine in release mode
 build:
-    cargo build --workspace --release
+    cargo build -p engine --release
 
 # Install Python dependencies
 sync:

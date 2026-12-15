@@ -1,6 +1,6 @@
 {
   "device": "cuda",
-  "total_samples": 20000000,
+  "total_samples": 50000000,
   "network": {
     "hidden_channels": 128,
     "residual_blocks": 10,
@@ -13,7 +13,7 @@
     "c_puct": 1.5,
     "dirichlet_alpha": 0.15,
     "dirichlet_epsilon": 0.25,
-    "temperature_moves": 20
+    "temperature": 1.0
   },
   "train": {
     "batch_size": 256,

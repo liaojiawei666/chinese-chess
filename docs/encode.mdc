@@ -6,7 +6,7 @@ alwaysApply: true
 
 ## 1. 局面编码（encode_state）
 
-将历史局面编码为神经网络输入张量。
+Python 从固定坐标的当前棋盘和最近六着还原最多七帧局面，再按下面的规则编码，训练和推理共用这一步。
 
 ### 输入
 
@@ -46,13 +46,13 @@ alwaysApply: true
 
 #### 未吃子步数（通道 98）
 
-整个平面填充同一个值：`no_capture_plies / NO_CAPTURE_DRAW_PLIES`（归一化到 [0, 1]）。
+整个平面填充 `no_capture_plies / NO_CAPTURE_INPUT_SCALE`。输入尺度固定为 100，以兼容已有模型，因此连续未吃子超过 100 着时，输入值可以大于 1。
 
 ---
 
 ## 2. 动作编码（action_id ↔ Move）
 
-动作编码是**视角相关**的：同一个物理走法，红方视角和黑方视角产生不同的 action_id。
+Rust 和 socket 协议使用固定坐标的动作编号。Python 在读取模型 logits 或构造训练目标时，按下面的规则转换为模型使用的行棋视角。
 
 ### 编码空间
 

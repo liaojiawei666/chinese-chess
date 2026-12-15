@@ -1,0 +1,803 @@
+[
+  {
+    "title": "红车进底线将杀",
+    "fen": "3k5/3a5/3R5/9/9/9/9/9/4R4/4K4 w",
+    "moves": [
+      "e1e9"
+    ],
+    "winner": "red",
+    "reason": "checkmate"
+  },
+  {
+    "title": "车封锁退路困毙",
+    "fen": "3k5/9/R8/9/9/9/9/9/9/4K4 w",
+    "moves": [
+      "a7a8"
+    ],
+    "winner": "red",
+    "reason": "stalemate"
+  },
+  {
+    "title": "载入已将杀的局面",
+    "fen": "3kR4/3a5/3R5/9/9/9/9/9/9/4K4 b",
+    "moves": [],
+    "winner": "red",
+    "reason": "checkmate"
+  },
+  {
+    "title": "载入已困毙的局面",
+    "fen": "3k5/R8/9/9/9/9/9/9/9/4K4 b",
+    "moves": [],
+    "winner": "red",
+    "reason": "stalemate"
+  },
+  {
+    "title": "第 120 着未吃子判和",
+    "fen": "4k4/4a4/9/9/9/P8/9/9/4A4/4K4 w - - 118 60",
+    "moves": [
+      "e0d0",
+      "e9f9"
+    ],
+    "winner": null,
+    "reason": "max_non_capture"
+  },
+  {
+    "title": "第 300 着达到总步数限制",
+    "fen": "4k4/4a4/9/9/9/P8/9/9/4A4/4K4 b - - 0 150",
+    "moves": [
+      "e9f9"
+    ],
+    "winner": null,
+    "reason": "max_moves"
+  },
+  {
+    "title": "只剩将帅、士象的起始局面判和",
+    "fen": "3k5/4a4/4b4/9/9/9/9/9/4A4/4K1B2 w",
+    "moves": [],
+    "winner": null,
+    "reason": "insufficient_material"
+  },
+  {
+    "title": "只剩两个将帅的起始局面判和",
+    "fen": "3k5/9/9/9/9/9/9/9/9/4K4 w",
+    "moves": [],
+    "winner": null,
+    "reason": "insufficient_material"
+  },
+  {
+    "title": "相吃掉最后一个卒后子力不足判和",
+    "fen": "3k5/9/9/9/9/9/9/4p4/9/2B1KA3 w",
+    "moves": [
+      "c0e2"
+    ],
+    "winner": null,
+    "reason": "insufficient_material"
+  },
+  {
+    "title": "黑将不能出九宫反吃",
+    "fen": "9/9/3k5/3n5/1R7/9/9/9/9/4K4 w",
+    "moves": [
+      "b5b6",
+      "d6f5",
+      "b6b5",
+      "f5d6",
+      "b5b6",
+      "d6f5",
+      "b6b5",
+      "f5d6"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "黑士不能出九宫反吃",
+    "fen": "5k3/9/3a5/2n6/R8/9/9/9/9/4K4 w",
+    "moves": [
+      "a5a6",
+      "c6e5",
+      "a6a5",
+      "e5c6",
+      "a5a6",
+      "c6e5",
+      "a6a5",
+      "e5c6"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "黑象不能过河反吃",
+    "fen": "5k3/9/9/9/2b6/9/4n4/R8/9/4K4 w",
+    "moves": [
+      "a2a3",
+      "e3g2",
+      "a3a2",
+      "g2e3",
+      "a2a3",
+      "e3g2",
+      "a3a2",
+      "g2e3"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "黑将在九宫内可以反吃",
+    "fen": "3k5/3n5/1R7/9/9/9/9/9/9/4K4 w",
+    "moves": [
+      "b7b8",
+      "d8f7",
+      "b8b7",
+      "f7d8",
+      "b7b8",
+      "d8f7",
+      "b8b7",
+      "f7d8"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "黑马在底线逃捉",
+    "fen": "3n5/5k3/R8/9/9/9/9/9/9/4K4 w",
+    "moves": [
+      "a7a9",
+      "d9c7",
+      "a9a7",
+      "c7d9",
+      "a7a9",
+      "d9c7",
+      "a9a7",
+      "c7d9"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 01",
+    "fen": "4k4/9/2c2an2/4c4/6R2/9/9/4B4/4A4/3K1AB2 w",
+    "moves": [
+      "g5e5",
+      "f7e8",
+      "e5g5",
+      "e8f7",
+      "g5e5",
+      "f7e8",
+      "e5g5",
+      "e8f7"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 02",
+    "fen": "3ak1b2/4a4/4b3r/4C4/5R3/9/9/9/9/4KA3 w",
+    "moves": [
+      "f5g5",
+      "e9f9",
+      "g5f5",
+      "f9e9",
+      "f5g5",
+      "e9f9",
+      "g5f5",
+      "f9e9"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 03",
+    "fen": "2ba1k1r1/4a4/4b4/9/9/9/7c1/1R7/9/4K2R1 w",
+    "moves": [
+      "b2b3",
+      "h3h2",
+      "b3b2",
+      "h2h3",
+      "b2b3",
+      "h3h2",
+      "b3b2",
+      "h2h3"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 04",
+    "fen": "4k3c/9/4bn2n/8c/6R2/6P2/9/9/9/3K5 w",
+    "moves": [
+      "g5i5",
+      "i6f6",
+      "i5g5",
+      "f6i6",
+      "g5i5",
+      "i6f6",
+      "i5g5",
+      "f6i6"
+    ],
+    "winner": "red",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 05",
+    "fen": "5k3/9/9/p1CcC4/c8/9/9/9/9/4K4 w",
+    "moves": [
+      "c6c5",
+      "d6d5",
+      "c5c6",
+      "d5d6",
+      "c6c5",
+      "d6d5",
+      "c5c6",
+      "d5d6"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 06",
+    "fen": "5k3/9/9/9/9/3C5/9/4B4/3K5/2p6 w",
+    "moves": [
+      "d1e1",
+      "c0d0",
+      "e1d1",
+      "d0c0",
+      "d1e1",
+      "c0d0",
+      "e1d1",
+      "d0c0"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 07",
+    "fen": "3a1kb2/4a4/4r3b/7c1/9/9/9/8R/7CC/3K5 w",
+    "moves": [
+      "i2h2",
+      "h6i6",
+      "h2i2",
+      "i6h6",
+      "i2h2",
+      "h6i6",
+      "h2i2",
+      "i6h6"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 08",
+    "fen": "4kr3/4c4/7R1/4P4/9/9/4C4/9/9/4K4 w",
+    "moves": [
+      "h7h8",
+      "e8e7",
+      "h8h7",
+      "e7e8",
+      "h7h8",
+      "e8e7",
+      "h8h7",
+      "e7e8"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 09",
+    "fen": "2b1k4/9/4b4/4r3p/P5R1c/9/9/4C4/4K4/9 w",
+    "moves": [
+      "g5g6",
+      "e6e5",
+      "g6g5",
+      "e5e6",
+      "g5g6",
+      "e6e5",
+      "g6g5",
+      "e5e6"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 10",
+    "fen": "9/3rkr3/2c1ca3/9/9/9/9/9/4A4/3KC4 w",
+    "moves": [
+      "e1d2",
+      "e7d7",
+      "d2e1",
+      "d7e7",
+      "e1d2",
+      "e7d7",
+      "d2e1",
+      "d7e7"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 11",
+    "fen": "4k4/9/9/9/4C4/9/4r4/4C4/9/4K1B2 w",
+    "moves": [
+      "e5f5",
+      "e3f3",
+      "f5e5",
+      "f3e3",
+      "e5f5",
+      "e3f3",
+      "f5e5",
+      "f3e3"
+    ],
+    "winner": "black",
+    "reason": "perpetual_check"
+  },
+  {
+    "title": "ComputerRule 例 12",
+    "fen": "3k5/2R6/9/9/9/9/9/9/6r2/4K1N2 w",
+    "moves": [
+      "c8c9",
+      "d9d8",
+      "c9c8",
+      "d8d9",
+      "c8c9",
+      "d9d8",
+      "c9c8",
+      "d8d9"
+    ],
+    "winner": "black",
+    "reason": "perpetual_check"
+  },
+  {
+    "title": "ComputerRule 例 13",
+    "fen": "5k3/9/9/9/9/9/9/9/2p6/3KR1Bc1 w",
+    "moves": [
+      "e0f0",
+      "f9e9",
+      "f0e0",
+      "e9f9",
+      "e0f0",
+      "f9e9",
+      "f0e0",
+      "e9f9"
+    ],
+    "winner": "black",
+    "reason": "perpetual_check"
+  },
+  {
+    "title": "ComputerRule 例 14",
+    "fen": "3a1kb2/4a4/8b/9/4n4/2R6/9/4B4/9/4K4 w",
+    "moves": [
+      "c4c5",
+      "e5d3",
+      "c5d5",
+      "d3b4",
+      "d5d4",
+      "b4c6",
+      "d4c4",
+      "c6e5",
+      "c4c5",
+      "e5d3",
+      "c5d5",
+      "d3b4",
+      "d5d4",
+      "b4c6",
+      "d4c4",
+      "c6e5"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 15",
+    "fen": "3a1kb2/4a4/8b/9/4n4/2R6/9/4B4/9/4K4 w",
+    "moves": [
+      "c4c5",
+      "e5d3",
+      "c5d5",
+      "d3b4",
+      "d5d4",
+      "b4c6",
+      "d4c4",
+      "c6e5",
+      "c4c5",
+      "e5d3",
+      "c5c3",
+      "d3e5",
+      "c3c5"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 16",
+    "fen": "6R2/4k4/9/4r4/9/9/5p3/5A3/5K3/9 w",
+    "moves": [
+      "g9g8",
+      "e8e9",
+      "g8f8",
+      "f3g3",
+      "f8g8",
+      "g3f3",
+      "g8g9",
+      "e9e8",
+      "g9g8",
+      "e8e9"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 17",
+    "fen": "9/2N1k4/9/2r6/2b6/4C4/9/4B4/9/5K3 w",
+    "moves": [
+      "e4c4",
+      "c5e7",
+      "c8a7",
+      "c6a6",
+      "c4e4",
+      "e7c5",
+      "a7c8",
+      "a6c6",
+      "e4c4",
+      "c5e7",
+      "c8a7",
+      "c6a6",
+      "c4e4",
+      "e7c5",
+      "a7c8",
+      "a6c6"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 18",
+    "fen": "4k4/9/4n4/1c2N1c2/4N4/6P2/9/9/9/4K4 w",
+    "moves": [
+      "e6g5",
+      "e7c6",
+      "g5e6",
+      "c6e7",
+      "e6g5",
+      "e7c6",
+      "g5e6",
+      "c6e7"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 19",
+    "fen": "4k4/9/4n4/1c2N1r2/4N4/6P2/9/9/9/4K4 w",
+    "moves": [
+      "e6g5",
+      "e7c6",
+      "g5e6",
+      "c6e7",
+      "e6g5",
+      "e7c6",
+      "g5e6",
+      "c6e7"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 20",
+    "fen": "2R6/4k4/4b4/9/2b6/4r4/9/3K1A3/5C3/9 w",
+    "moves": [
+      "f1e1",
+      "e8f8",
+      "e1f1",
+      "f8e8",
+      "f1e1",
+      "e8f8",
+      "e1f1",
+      "f8e8"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 21",
+    "fen": "3k2b2/4a4/3ab4/9/9/9/9/3N5/7R1/c1c1K4 w",
+    "moves": [
+      "e0e1",
+      "c0c1",
+      "e1e0",
+      "c1c0",
+      "e0e1",
+      "c0c1",
+      "e1e0",
+      "c1c0"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 22",
+    "fen": "3k5/9/9/9/5r3/9/4n4/9/4AC3/3A1K3 w",
+    "moves": [
+      "f1f2",
+      "e3d1",
+      "f2f1",
+      "d1e3",
+      "f1f2",
+      "e3d1",
+      "f2f1",
+      "d1e3"
+    ],
+    "winner": "red",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 23",
+    "fen": "5k3/9/9/2N6/9/1N7/9/4BC3/9/cr1RK4 w",
+    "moves": [
+      "b4c2",
+      "b0c0",
+      "c2b4",
+      "c0b0",
+      "b4c2",
+      "b0c0",
+      "c2b4",
+      "c0b0"
+    ],
+    "winner": "red",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 24",
+    "fen": "5k3/9/9/9/9/4c4/3r5/3NB4/4A4/4K4 w",
+    "moves": [
+      "e0d0",
+      "e4d4",
+      "d0e0",
+      "d4e4",
+      "e0d0",
+      "e4d4",
+      "d0e0",
+      "d4e4"
+    ],
+    "winner": "red",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 25",
+    "fen": "3k5/9/9/9/9/9/9/9/1cr2Rn2/3AK4 w",
+    "moves": [
+      "d0e1",
+      "c1c0",
+      "e1d0",
+      "c0c1",
+      "d0e1",
+      "c1c0",
+      "e1d0",
+      "c0c1"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 26",
+    "fen": "3k5/9/9/9/9/9/9/9/1cr2Rn2/3AK4 w",
+    "moves": [
+      "d0e1",
+      "c1c2",
+      "e1d0",
+      "c2c1",
+      "d0e1",
+      "c1c2",
+      "e1d0",
+      "c2c1"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 27",
+    "fen": "3k5/9/9/9/9/9/9/9/1cr3Rn1/3AK4 w",
+    "moves": [
+      "d0e1",
+      "c1c2",
+      "e1d0",
+      "c2c1",
+      "d0e1",
+      "c1c2",
+      "e1d0",
+      "c2c1"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 28",
+    "fen": "3k5/9/3a5/2C6/2r6/2C6/2r6/5A3/9/5K3 w",
+    "moves": [
+      "c4d4",
+      "c5d5",
+      "d4c4",
+      "d5c5",
+      "c4d4",
+      "c5d5",
+      "d4c4",
+      "d5c5"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 29",
+    "fen": "3k5/9/3a5/2C6/2r6/2C6/2r6/5A3/9/5K3 w",
+    "moves": [
+      "c4e4",
+      "c5e5",
+      "e4c4",
+      "e5c5",
+      "c4e4",
+      "c5e5",
+      "e4c4",
+      "e5c5"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 30",
+    "fen": "3k5/9/3a5/2C6/2r6/2C6/2r6/2N2A3/9/5K3 w",
+    "moves": [
+      "c4e4",
+      "c5e5",
+      "e4c4",
+      "e5c5",
+      "c4e4",
+      "c5e5",
+      "e4c4",
+      "e5c5"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 31",
+    "fen": "3r5/4ck3/3R5/9/9/9/3cR4/9/4A4/4KA3 w",
+    "moves": [
+      "e0d0",
+      "e8d8",
+      "d0e0",
+      "d8e8",
+      "e0d0",
+      "e8d8",
+      "d0e0",
+      "d8e8"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 32",
+    "fen": "rCRak4/4a4/9/9/9/4p4/9/9/9/4K4 w",
+    "moves": [
+      "e0d0",
+      "e4d4",
+      "d0e0",
+      "d4e4",
+      "e0d0",
+      "e4d4",
+      "d0e0",
+      "d4e4"
+    ],
+    "winner": "black",
+    "reason": "perpetual_chase"
+  },
+  {
+    "title": "ComputerRule 例 33",
+    "fen": "5k3/9/9/9/9/9/9/4p4/4A4/3K1ABc1 w",
+    "moves": [
+      "d0d1",
+      "h0h1",
+      "d1d0",
+      "h1h0",
+      "d0d1",
+      "h0h1",
+      "d1d0",
+      "h1h0"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 34",
+    "fen": "4ka3/4a4/5R3/2r6/2r6/9/3R5/9/9/2p2K3 w",
+    "moves": [
+      "d3e3",
+      "e9d9",
+      "e3d3",
+      "d9e9",
+      "d3e3",
+      "e9d9",
+      "e3d3",
+      "d9e9"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 35",
+    "fen": "1CRck4/4a4/9/9/9/9/9/9/3CA4/5K3 w",
+    "moves": [
+      "e1d2",
+      "e8d7",
+      "d2e1",
+      "d7e8",
+      "e1d2",
+      "e8d7",
+      "d2e1",
+      "d7e8"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 36",
+    "fen": "4k4/3P5/9/9/3c5/4C4/3c5/9/9/3K5 w",
+    "moves": [
+      "e4d4",
+      "d5e5",
+      "d4e4",
+      "e5d5",
+      "e4d4",
+      "d5e5",
+      "d4e4",
+      "e5d5"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 37",
+    "fen": "3a1a3/2R6/3k5/3r5/3N5/9/9/9/4A4/4KA3 w",
+    "moves": [
+      "d5f4",
+      "d6f6",
+      "f4d5",
+      "f6d6",
+      "c8c7",
+      "d7d8",
+      "c7c8",
+      "d8d7"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 38",
+    "fen": "4k4/9/9/9/9/9/7n1/4B4/3rAR3/4KA3 w",
+    "moves": [
+      "f1f3",
+      "h3g1",
+      "f3f1",
+      "g1h3",
+      "f1h1",
+      "h3f2",
+      "h1f1",
+      "f2h3"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  },
+  {
+    "title": "ComputerRule 例 39",
+    "fen": "3ak4/c2R1R2c/4b4/9/9/9/9/9/9/4K4 w",
+    "moves": [
+      "f8f6",
+      "d9e8",
+      "f6f8",
+      "e8d9",
+      "f8f6",
+      "d9e8",
+      "f6f8",
+      "e8d9"
+    ],
+    "winner": null,
+    "reason": "mutual_perpetual"
+  }
+]

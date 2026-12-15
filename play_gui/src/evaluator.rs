@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use engine::constants::*;
 use engine::encode::encode_state;
 use engine::evaluate::{EvaluatorOutput, Evaluator};
-use engine::game::GameState;
+use engine::game::ChessGame;
 use ort::session::Session;
 use ort::value::Value;
 
@@ -58,7 +58,7 @@ impl OnnxEvaluator {
 impl Evaluator for OnnxEvaluator {
     fn evaluate_async(
         &self,
-        game: &GameState,
+        game: &ChessGame,
     ) -> Pin<Box<dyn Future<Output = EvaluatorOutput> + Send>> {
         let state = encode_state(game).to_float_tensor();
         let session = self.session.clone();

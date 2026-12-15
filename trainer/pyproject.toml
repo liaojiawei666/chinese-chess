@@ -6,8 +6,8 @@ requires-python = ">=3.10"
 dependencies = [
     "numpy<2",
     "torch>=2.11,<2.12",
-    "onnx",
-    "onnxscript",
+    "einops>=0.8.2",
+    "tensorboard==2.20.0",
 ]
 
 [dependency-groups]
@@ -26,7 +26,7 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
-# 默认索引使用国内镜像（清华 TUNA），加速 numpy/onnx/onnxscript/pytest 等下载。
+# 默认索引使用国内镜像（清华 TUNA），加速 numpy/pytest 等下载。
 [[tool.uv.index]]
 name = "tuna"
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"

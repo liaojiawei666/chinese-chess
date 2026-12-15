@@ -15,6 +15,11 @@ __pycache__/
 !/data/arena/
 /data/arena/*
 !/data/arena/openings.json
+!/data/endgame/
+/data/endgame/*
+!/data/endgame/endgames.wins.json
+!/data/endgame/endgames.fail.json
+!/data/endgame/endgames.eval512.json
 
 # 导出的模型权重（本地 `export_initial_model.py` / train 生成，勿入库）
 /data/models/

@@ -1,162 +1,77 @@
 # chinese-chess
 
-AlphaZero 风格的中国象棋 AI。单一 git 仓库的 polyglot monorepo：
+AlphaZero 风格的中国象棋 AI。
 
-```
-config/      运行配置（入库）：local.json / gpu.json，Python 与 Rust 两侧共读
-crates/      Rust workspace（Cargo.toml / Cargo.lock / rust-toolchain.toml 均在此）
-  core/      Rust 核心库：规则引擎 / 编码 / MCTS / 推理 / 模型IO / 自对弈
-  datagen/   Rust 二进制：多线程自对弈数据生成（批量 tch-rs 推理）
-  arena/     Rust 二进制：两模型对杀评估
-  play_gui/  Rust 二进制：人机对战 GUI（eframe）
-trainer/     Python：神经网络训练 + 编排（PyTorch）
-shared/      跨语言契约：run-config schema、样本分片格式、模型格式
-data/        运行期产物（gitignore）：样本分片、导出模型
-docs/        算法与设计文档
-```
+- `engine/` 包含规则、局面编码、MCTS 和 Rust 自对弈入口。
+- `trainer/` 包含 PyTorch 网络、推理进程和训练循环。
+- `play_gui/` 是读取 ONNX 模型的人机对战界面。
+- `config.json` 配置训练和自对弈。模型、样本和日志默认写入 `local/`。
 
-trainer 与 datagen 只通过磁盘文件解耦交换：datagen 写样本分片 + 轮询热加载模型，
-trainer 读分片训练 + 周期性导出版本化权重。契约见 `shared/`。
+## 训练和评估数据
 
-## 统一入口（just）
+- `data/supervised/train.bin` 是本地监督训练文件，不提交到 Git。
+- `local/supervised/` 保存原始棋谱、清洗后的棋谱和 Pikafish 标注，不提交到 Git。
+- `data/endgame/` 保存残局题库。`endgames.eval512.json` 固定评估题目，`endgames.wins.json` 用于其他规模的评估抽样。规则测试同时使用 `endgames.wins.json` 和 `endgames.fail.json`。
+- `data/arena/openings.json` 固定 128 个对战开局。直接载入 `fen` 即可开始对战，若需要历史则从标准初始局面重放 `moves`。每个开局交换红黑各下一局。使用原始监督数据和已编译的 release 引擎运行 `python3 scripts/select_openings.py` 可重新生成。
+- `local/runs/<run_name>/` 保存训练产生的权重、检查点、日志和评估结果。
 
-装了 [just](https://github.com/casey/just) 后，常用流程都有现成命令：
+将私有监督训练压缩包 `oss://llm-data-1/chinese-chess/train.bin.gz` 下载到 `local/supervised/` 后，在仓库根目录解压（约需 2.4 GB 空间）。已有 `train.bin` 可跳过此步。
 
 ```bash
-just                 # 列出所有命令
-just sync            # 同步 Python 依赖
-just test            # Rust 单测 + Python 单测
-just selfplay        # 跑 datagen 自对弈（默认 config/local.json）
-just train           # 跑训练主循环（长驻，与 selfplay 并跑）
-just smoke           # 端到端 smoke
-just play-gui        # 人机对战 GUI
-CHESS_PROFILE=gpu just selfplay   # 切档位（读 config/gpu.json）
+mkdir -p data/supervised
+gzip -dc local/supervised/train.bin.gz > data/supervised/train.part && mv data/supervised/train.part data/supervised/train.bin
 ```
 
-日志：Rust 端 `RUST_LOG=info`；Python 端 `logging` stdlib。
-
-## 配置
-
-**`config/local.json` 与 `config/gpu.json` 是单一真相**，直接入库。Python 与 Rust 都读同一份 JSON；
-board/rules/encoding 结构常量仍由 Rust `engine::constants` 定义，`RunConfig::verify_constants()` 启动时断言 JSON 未漂移。
+启动监督训练，读完文件后进入自对弈。
 
 ```bash
-# datagen：CLI 可覆盖 JSON 字段（cargo 需指定 manifest 或在 crates/ 下运行）
-cargo --manifest-path crates/Cargo.toml run -p datagen -- \
-  --config config/gpu.json --workers 8 --duration-secs 30
-
-# trainer
-cd trainer && uv run python scripts/train_loop.py --config ../config/gpu.json
+just train --supervised "$PWD/data/supervised/train.bin"
 ```
 
-档位切换：`CHESS_PROFILE=gpu`（just 默认读 `config/{profile}.json`）。
+## Arena 对战评估
 
-## 数据流
+按全局训练步数，每 15,000 步解题，每 25,000 步进行 Arena 对战。任一评估到期时，将当前权重保存到 `local/runs/<run_name>/snapshots/<步数>.pt`。单独的评估进程按步数依次读取快照，仅执行到期的评估。每 75,000 步两项共用一份快照，先解题再对战。训练和自对弈继续运行。训练退出前会等待已提交的评估结束。没有历史快照时跳过对战。此后与同一实验中步数更小的最近一次快照对战，续训时沿用已有快照。
 
-```
-datagen (Rust, rayon 多线程)                 trainer (Python)
-  规则引擎 + MCTS + tch-rs 前向                 读分片 → ReplayBuffer → 训练
-        │ 写 data/samples/*.st  ───────────────▶        │
-        ▲                                                ▼
-        └──── 轮询 data/models/latest.json ◀──── 导出 model_{step}.pt
-```
+双方关闭探索噪声，每步各自搜索 128 次。128 个固定开局换色共 256 局，从开局 FEN 起最多再走 256 步，超限判和。当前模型得分率为（胜局数 + 0.5 × 和局数）÷ 总局数。TensorBoard 记录 `arena/score`，逐局结果保存到实验目录的 `arena/`。评估不产生训练样本，也不改变模型晋升或训练策略。
 
-## trainer（Python）
+## 运行
 
 ```bash
-cd trainer && uv sync
-PYTHONPATH=src uv run python -m pytest tests -q
-uv run python scripts/train_loop.py --config ../config/local.json
+just sync
+just test
+just train           # 启动训练进程、Python 推理进程和它管理的 Rust 自对弈
+just selfplay        # 使用最新 PyTorch 权重独立生成样本
+just trainer        # 消费已有样本继续训练
+just play            # 人机对弈
 ```
 
-## core（Rust 核心库）
+Rust 通过推理 Unix socket 批量发送待评估局面和合法着法。Python 用 PyTorch 推理，返回合法着法的概率和局面估值。另一条 Unix socket 把整局训练样本交给 Python 样本接收进程，写成二进制 shard。训练端读取 shard 并发布新一代权重。协议见 [Pipeline Protocol](docs/pipeline-protocol.md)。
 
-```bash
-cargo --manifest-path crates/Cargo.toml test -p cc_core
-cargo --manifest-path crates/Cargo.toml bench -p cc_core   # criterion：engine / encode / mcts
-```
+默认日志是 `local/logs/trainer.log` 和 `local/logs/selfplay.log`。后者记录模型加载和样本保存进度。测试或小规模运行可用 `just config=path/to/config.json train`，并在配置中指定独立的模型和样本目录。
 
-### libtorch
+## 模型
 
-Rust 始终链接 trainer venv 里 Python `torch` wheel 自带的 libtorch。先 `just sync`，再：
+训练发布 `.pt` 权重供 Python 推理，也导出 `.onnx` 供 GUI。拥有 `.pt` 权重时，重启训练会加载网络权重并递增版本号，优化器重新初始化。
 
-```bash
-PATH="trainer/.venv/bin:$PATH" LIBTORCH_USE_PYTORCH=1 \
-  cargo --manifest-path crates/Cargo.toml build --release -p datagen
-```
+只有旧 ONNX 时，GUI 可继续加载它。运行 `just train` 会创建新一代 PyTorch 模型再开始自对弈。独立运行 `just selfplay` 需要已有 `.pt` 权重，新目录可用 `just export-model` 创建初始模型。若目录已有旧 ONNX，显式执行 `just export-model --force` 才会用随机初始化的网络发布新一代模型。
 
-无 `latest.json` 时 datagen 自动退化为均匀评估器（smoke 可用）。
+### 单卡训练与推理的资源分配
 
-### arena / play_gui
+**优先保障自对弈推理，训练按样本到达速度运行。** 同一张 GPU 上先沿用两个进程共享显卡的方式，无需预先划分固定比例。
 
-```bash
-CHESS_PROFILE=gpu just play-gui
-just arena data/models/model_000100.pt data/models/model_000040.pt
-just arena-daemon   # checkpoint 触发对杀守护
-```
+下表采用 RTX 3070 Ti 全流程实测 的配置，网络为 10 个残差块、128 通道，使用 BF16。
 
-## 性能分析
+| 指标 | 训练 | 自对弈推理 |
+|---|---:|---:|
+| 实测 batch_size | 256 | 平均 96 |
+| 工作期间吞吐量 | 5,325 样本/秒 | 19,711 局面/秒 |
+| 全程平均处理量（含等待和评估） | 110 样本/秒 | 约 15,980 局面/秒 |
+| 网络显存估算（含固定开销） | 301.64 MiB | 15.08 MiB |
+| 每个新增样本的理论计算量 | 3.34 GFLOPs | 71.21 GFLOPs |
+| 理论计算量占比 | 4.5% | 95.5% |
 
-流水线分两段：**datagen（Rust 自对弈产样本）** 和 **trainer（Python GPU 训练）**。按你想查的段选命令。
+按每步 128 次模拟、每次模拟一次网络推理、每条样本训练 2 次估算。实际推理次数受终局、搜索树复用和未完对局影响。计算量占比不能直接当作 GPU 时间或显存配额。
 
-### 1. 自对弈瓶颈（Rust / CPU + GPU 推理）
+本轮每秒生成约 57 条样本，按 2 倍复用率，训练每秒处理约 114 条即可跟上。建议先固定训练 batch 为 256，调整自对弈并发局数和推理 batch，以每秒生成的新样本数判断收益。
 
-datagen 启动时若 `data/models/` 无权重，会自动调用 Python 导出**随机初始**网络（与训练导出的格式相同），再 GPU 加载。
-
-**端到端吞吐**（真实 datagen 配置，30 秒）：
-
-```bash
-CHESS_PROFILE=gpu just bench-datagen
-# 日志里看「样本/s」；可调 workers / batch：
-CHESS_PROFILE=gpu just bench-datagen -- --workers 8 --eval-batch-size 256
-```
-
-**各函数大致耗时**（MCTS 内部分解，单位 µs，文本直读）：
-
-```bash
-just bench-profile
-```
-
-输出示例：`legal_moves ~9µs`、`step(select) ~55%`、`evaluate ~40%` 等。
-
-**单函数精确对比**（criterion 微基准，HTML 报告）：
-
-```bash
-just bench
-# 报告：crates/target/criterion/
-```
-
-### 2. 训练瓶颈（Python / PyTorch）
-
-训练循环已每 50 步打日志（吞吐、loss）：
-
-```bash
-CHESS_PROFILE=gpu just train
-# 或：cd trainer && uv run python scripts/train_loop.py --config ../config/gpu.json
-```
-
-看 `[train] 步 N | ... | 吞吐 X 样本/s` 判断 GPU 训练是否跟上。
-
-**GPU 是否在干活**（另开终端，与 selfplay/train 并行）：
-
-```bash
-nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv -l 1
-```
-
-### 3. 推荐顺序
-
-```bash
-# 样本生成慢？
-CHESS_PROFILE=gpu just bench-datagen    # 整体样本/s
-just bench-profile                      # Rust 哪段 CPU 函数慢
-
-# 训练慢或 GPU 空转？
-CHESS_PROFILE=gpu just train            # 看训练吞吐日志 + nvidia-smi
-just bench                              # 对比 engine/encode 单函数基线
-```
-
-## 跨语言契约
-
-- `shared/run-config.schema.json`：运行配置 JSON Schema。
-- `shared/shard-format.md`：样本分片格式。
-- `shared/model-format.md`：版本化模型格式。
+显存由 [estimate_network_cost](trainer/src/network.py) 估算，未计入 CUDA 上下文、算子工作区和缓存。部署时还需测量两个进程同时运行的显存峰值。

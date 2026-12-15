@@ -1,0 +1,84 @@
+import math
+import struct
+from unittest.mock import Mock
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+import config as cfg
+from inference import serve, legal_probabilities
+from position import STATE
+from network import PolicyHead, PolicyValueNet
+
+
+def test_network_forward_and_backward():
+    model = PolicyValueNet()
+    states = torch.randn(3, cfg.INPUT_CHANNELS, cfg.HEIGHT, cfg.WIDTH)
+    policy, wdl = model(states)
+    assert policy.shape == (3, cfg.ACTION_SIZE)
+    assert wdl.shape == (3, 3)
+
+    policy_loss = F.cross_entropy(policy, torch.tensor([1, 90, 42]))
+    wdl_loss = F.cross_entropy(wdl, torch.tensor([0, 1, 2]))
+    (policy_loss + wdl_loss).backward()
+    for parameter in model.parameters():
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad).all()
+
+
+def test_policy_action_order():
+    head = PolicyHead()
+    features = torch.randn(1, cfg.HIDDEN_CHANNELS, cfg.HEIGHT, cfg.WIDTH)
+    origin = head.origin(features)[0, :, 1, 2]
+    destination = head.destination(features)[0, :, 4, 5]
+    action = (1 * cfg.WIDTH + 2) * cfg.SQUARES + (4 * cfg.WIDTH + 5)
+    expected = torch.dot(origin, destination) / math.sqrt(cfg.POLICY_CHANNELS)
+    torch.testing.assert_close(head(features)[0, action], expected)
+
+
+def test_inference_frame_preserves_action_order_and_empty_rows():
+    state = STATE.pack(bytes(90), 0, 0, 0, *([0] * 12))
+    # 三个局面分别有 2、0、1 个合法动作，实际批次小于容量。
+    frame = struct.pack("<5I", 3, 0, 2, 2, 3) + state * 3 + struct.pack("<3H", 90, 1, 42)
+    client = Mock()
+    client.read_frame.side_effect = [frame, None]
+
+    def model(features):
+        assert len(features) == 3
+        logits = torch.zeros(3, cfg.ACTION_SIZE)
+        logits[0, 90] = math.log(3)
+        logits[0, 0] = 1000  # 非法动作不参与归一化
+        return logits, torch.log(torch.tensor([[0.6, 0.3, 0.1], [0.2, 0.6, 0.2], [0.1, 0.3, 0.6]]))
+
+    serve(model, client, torch.device("cpu"), torch.float32, 8)
+    response, = client.write_frame.call_args.args
+    np.testing.assert_allclose(np.frombuffer(response, "<f4"), [0.5, 0, -0.5, 0.75, 0.25, 1], atol=1e-6)
+
+
+def test_sparse_probabilities_match_masked_softmax():
+    logits = torch.randn(3, cfg.ACTION_SIZE) * 100
+    moves = [[42, 0, 8099], [1], [12, 7]]
+    expected = torch.cat([row[ids].softmax(0) for row, ids in zip(logits, moves)])
+    actual = legal_probabilities(logits, np.array([0, 3, 4, 6], "<u4"), np.concatenate(moves))
+    torch.testing.assert_close(actual, expected)
+
+
+def test_encode_state_channels_last_preserves_feature_order():
+    from position import encode_state
+
+    states = np.random.default_rng(42).integers(
+        0, 15, (3, cfg.STATE_CHANNELS, cfg.HEIGHT, cfg.WIDTH), dtype=np.int8
+    )
+    states[:, -2] = np.array([1, 2, 1])[:, None, None]
+    states[:, -1] = np.array([0, 73, 120])[:, None, None]
+    raw = torch.from_numpy(states)
+    for dtype in (torch.float32, torch.bfloat16):
+        features = encode_state(states, torch.device("cpu"), dtype)
+        assert features.is_contiguous(memory_format=torch.channels_last)
+        assert features.dtype == dtype
+        planes = raw[:, :cfg.HISTORY, None] == torch.arange(1, 15).view(1, 1, 14, 1, 1)
+        expected = torch.cat([
+            planes.flatten(1, 2), raw[:, -2:-1], raw[:, -1:].to(dtype) / cfg.NO_CAPTURE_DRAW_MOVES
+        ], dim=1)
+        assert torch.equal(features, expected)

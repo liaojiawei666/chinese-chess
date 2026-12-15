@@ -6,7 +6,7 @@ use std::thread;
 
 use anyhow::Result;
 use eframe::egui;
-use engine::game::GameState;
+use engine::game::ChessGame;
 use engine::mcts::Mcts;
 use engine::types::*;
 
@@ -24,7 +24,7 @@ struct AiResult {
 // ── Main app state ──
 
 struct PlayGui {
-    state: GameState,
+    state: ChessGame,
     human: Color,
     selected: Option<Position>,
     legal_targets: Vec<Position>,
@@ -118,7 +118,7 @@ fn install_chinese_font(ctx: &egui::Context) {
 impl PlayGui {
     fn new(config: PlayConfig) -> Self {
         let mut app = PlayGui {
-            state: GameState::start_pos(),
+            state: ChessGame::start_pos(),
             human: Color::Red,
             selected: None,
             legal_targets: Vec::new(),
@@ -134,7 +134,7 @@ impl PlayGui {
     }
 
     fn reset(&mut self, human: Color) {
-        self.state = GameState::start_pos();
+        self.state = ChessGame::start_pos();
         self.human = human;
         self.selected = None;
         self.legal_targets.clear();
@@ -323,7 +323,7 @@ impl eframe::App for PlayGui {
 
 // ── AI search ──
 
-fn search_ai_move(state: GameState, config: &PlayConfig) -> AiResult {
+fn search_ai_move(state: ChessGame, config: &PlayConfig) -> AiResult {
     // Try loading the latest trained model; fall back to uniform if unavailable.
     let (evaluator, version): (Box<dyn engine::evaluate::Evaluator>, Option<u64>) =
         match try_load_model(config) {
