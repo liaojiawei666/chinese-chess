@@ -121,6 +121,21 @@ impl ChessGame {
         legal_moves::legal_moves(&mut self.board, side)
     }
 
+    /// 从当前局面的合法走法中找出第一步能立即获胜的棋。每次试走后恢复棋局。
+    pub(crate) fn find_immediate_win(&mut self, legal_moves: &[Move]) -> Option<Move> {
+        if self.status.is_terminal() {
+            return None;
+        }
+        let side = self.board.side_to_move();
+        legal_moves.iter().copied().find(|&mv| {
+            let result = self
+                .apply_move_with_options(mv, false, true)
+                .expect("legal move in ongoing game");
+            self.undo_move();
+            result.winner() == Some(side)
+        })
+    }
+
     pub fn status(&self) -> GameStatus {
         self.status
     }

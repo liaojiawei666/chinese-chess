@@ -2,7 +2,7 @@
 import json
 import random
 import re
-import subprocess
+from chess_engine import replay_positions
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,14 +34,23 @@ def candidates():
                     yield source, index, moves[:16], json.loads(line)[:17]
 
 
-def select():
-    rng = random.Random(42)
+def select(seed=42, excluded=()):
+    rng = random.Random(seed)
     pool = list(candidates())
     rng.shuffle(pool)
-    seen = set()
+    seen = {canonical(board(item["fen"])) for item in excluded}
+    excluded_games = {(item["source"], item["game_index"]) for item in excluded}
     prefixes = set()
+    for item in excluded:
+        position = list(board(START))
+        for move in item["moves"][:6]:
+            a, b = square(move[:2]), square(move[2:])
+            position[b], position[a] = position[a], "."
+        prefixes.add(canonical("".join(position)))
     openings = []
     for source, index, moves, ids in pool:
+        if (source, index) in excluded_games:
+            continue
         # 只选红方行棋的局面，同一来源棋局最多选一个。
         ply = rng.choice([8, 10, 12, 14, 16])
         position = list(board(START))
@@ -76,8 +85,7 @@ if __name__ == "__main__":
     openings = select()
     # 用正式棋规逐步验证。输出 fen 为对战起点，moves 从标准初始局面开始。
     cases = [dict(fen=START, moves=o["moves"]) for o in openings]
-    subprocess.run([ROOT / "local/target/release/engine", "--policy-positions"],
-                   input=json.dumps(cases).encode(), stdout=subprocess.DEVNULL, check=True)
+    replay_positions(cases)
     output = ROOT / "data/arena/openings.json"
     output.parent.mkdir(exist_ok=True)
     output.write_text(json.dumps(openings, indent=2) + "\n")

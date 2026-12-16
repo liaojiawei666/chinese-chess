@@ -223,40 +223,18 @@ pub(super) fn pseudo_moves_for_piece(
 }
 
 /// 从 target_pos 反向查找 attacker_color 方所有伪合法攻击者（不检查是否送将）。
-pub(super) fn pseudo_attackers_of(
+pub(super) gen fn pseudo_attackers_of(
     board: &Board,
     target_pos: Position,
     attacker_color: Color,
-) -> Vec<(Piece, Position)> {
-    let mut attackers = Vec::new();
-    any_attacker(board, target_pos, attacker_color, |piece, pos| {
-        attackers.push((piece, pos));
-        false
-    });
-    attackers
-}
-
-/// 判断将帅安全时只需找到一个攻击者。将帅照面由 king_safety 单独处理。
-pub(super) fn is_attacked(board: &Board, target_pos: Position, attacker_color: Color) -> bool {
-    any_attacker(board, target_pos, attacker_color, |_, _| true)
-}
-
-/// 共用攻击规则，visit 返回 true 时停止查找。
-fn any_attacker(
-    board: &Board,
-    target_pos: Position,
-    attacker_color: Color,
-    mut visit: impl FnMut(Piece, Position) -> bool,
-) -> bool {
+) -> (Piece, Position) {
     // 将帅和士的目标格必须在己方九宫内。
     if in_palace(attacker_color, target_pos) {
         // 将帅：只看相邻一格，飞将在 is_in_check 中单独处理。
         let king_pos = board.king_pos(attacker_color);
         if king_pos.x().abs_diff(target_pos.x()) + king_pos.y().abs_diff(target_pos.y()) == 1 {
             let king: Piece = board.get_piece_at(king_pos).unwrap();
-            if visit(king, king_pos) {
-                return true;
-            }
+            yield (king, king_pos);
         }
 
         // 士：从目标格的四个斜方向找。
@@ -264,9 +242,7 @@ fn any_attacker(
             let advisor_pos = target_pos.add(dx, dy);
             if let Some(p) = board.get_piece_at(advisor_pos) {
                 if p.color == attacker_color && p.kind == PieceKind::Advisor {
-                    if visit(p, advisor_pos) {
-                        return true;
-                    }
+                    yield (p, advisor_pos);
                 }
             }
         }
@@ -280,16 +256,12 @@ fn any_attacker(
             if let Some(p) = board.get_piece_at(pos) {
                 if !screened {
                     if p.color == attacker_color && p.kind == PieceKind::Rook {
-                        if visit(p, pos) {
-                            return true;
-                        }
+                        yield (p, pos);
                     }
                     screened = true;
                 } else {
                     if p.color == attacker_color && p.kind == PieceKind::Cannon {
-                        if visit(p, pos) {
-                            return true;
-                        }
+                        yield (p, pos);
                     }
                     break;
                 }
@@ -318,9 +290,7 @@ fn any_attacker(
                 // 故马腿偏移需取反 (-lx, -ly)，否则会指向远离目标的格子并可能越界。
                 let leg_pos = horse_pos.add(-lx, -ly);
                 if board.is_pos_empty(leg_pos) {
-                    if visit(p, horse_pos) {
-                        return true;
-                    }
+                    yield (p, horse_pos);
                 }
             }
         }
@@ -339,9 +309,7 @@ fn any_attacker(
                 if dx != 0 && !crossed_river(attacker_color, pawn_pos.y()) {
                     continue;
                 }
-                if visit(p, pawn_pos) {
-                    return true;
-                }
+                yield (p, pawn_pos);
             }
         }
     }
@@ -354,14 +322,10 @@ fn any_attacker(
                 if p.color == attacker_color && p.kind == PieceKind::Elephant {
                     let eye_pos = target_pos.add(dx / 2, dy / 2);
                     if board.is_pos_empty(eye_pos) {
-                        if visit(p, elephant_pos) {
-                            return true;
-                        }
+                        yield (p, elephant_pos);
                     }
                 }
             }
         }
     }
-
-    false
 }

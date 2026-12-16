@@ -1,130 +1,68 @@
-# Pipeline Protocol
+# 训练接口
 
-Rust 自对弈通过两条 Unix socket 向 Python 发送评估请求和训练样本。Python 将收到的训练样本视图存入内存中的 ReplayBuffer。
+在仓库根目录执行 `just sync`。uv 根据 `pyproject.toml` 调用 maturin，开启 `engine` 的 `python` feature，安装 PyO3 模块 `chess_engine`。
 
----
+## 训练入口
 
-## 1. 文件路径约定
+`train_data.TrainData` 将监督文件、自对弈和混合采样封装为一个迭代器。纯监督只传 `supervised` 路径，纯强化传 `selfplay` 配置和 `predict` 回调。两个来源一起使用时指定混合比例和过渡样本数。
 
-```
-local/
-  models/
-    model_gen_0001.pt         ← 推理读取 PyTorch 权重
-    model_gen_0001.onnx       ← GUI 读取 ONNX 模型
-    latest.json               ← training 每次导出后更新
-  samples/
-    shard_000000.bin          ← Python 样本接收进程写入
-    shard_000001.bin
-    archive/                  ← training 读完后移入
-      shard_000000.bin
-config.json                   ← 双方共享，只读
-```
+```python
+from inference import Predictor
+from train_data import MixConfig, TrainData
 
-- 模型命名使用 `model_gen_{generation:04d}.pt` 和 `model_gen_{generation:04d}.onnx`。
-- Shard 命名：`shard_{index:06d}.bin`
-
----
-
-## 2. latest.json
-
-training 每次导出新模型后**原子写入**（先写临时文件再 rename）。
-
-```json
-{
-  "generation": 3,
-  "model_path": "/path/to/local/models/model_gen_0003.onnx",
-  "checkpoint_path": "model_gen_0003.pt"
-}
+predictor = Predictor(model, device, dtype)
+data = TrainData(
+    supervised=options.supervised,
+    selfplay=options.selfplay(),
+    predict=predictor,
+    mix=MixConfig(1.0, 0.25, 500_000),
+)
+step = load_checkpoint(model, optimizer, data)
+with data:
+    for batch in data:
+        train_step(model, optimizer, batch, device, dtype)
+        step += 1
+        if step % cfg.MODEL_PUBLISH_INTERVAL == 0:
+            predictor.update(model)
 ```
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `generation` | int | 从 0 开始的模型版本号 |
-| `model_path` | string | GUI 读取的 ONNX 模型路径 |
-| `checkpoint_path` | string | 相对于 `latest.json` 所在目录的 PyTorch 权重路径 |
+进入上下文后才按需复制已恢复的模型、启动自对弈和推理线程。退出时停止对弈并等待线程结束。训练时用 `data.stats()` 读取采样、对局和推理计数，学习率使用 `data.received_samples`。
 
-推理进程在每个批次前检查版本并加载最新权重。`just train` 启动时可等待训练端发布第一份 PyTorch 权重。
+## 推理与评估
 
----
+Python 通过 `chess_engine.TrainData` 或 `chess_engine.Evaluation` 的 `next_inference_batch()` 读取请求，返回 `None` 时结束。推理服务按 `model_id` 选择回调，调用 `predict(states, action_offsets, action_ids)` 得到两个连续的 NumPy 数组，再调用一次 `batch.complete(values, probabilities)`。
 
-## 3. Shard 二进制格式
+自对弈时，`complete` 先检查数组长度，再复制结果并提交到容量为 1 的队列。返回后 Python 可以复用数组。独立的 Rust 线程将结果逐个发给 MCTS，与下一批推理并行。停止自对弈时会等待分发线程退出，之后提交的在途结果会被丢弃。Arena 和解题仍同步分发。
 
-以下为磁盘 shard 格式。训练 socket 使用第 6 节的独立格式。
+| 字段 | 类型和形状 | 含义 |
+|---|---|---|
+| model_id | 整数 | 0 为当前模型，1 为 Arena 对手 |
+| states | int8 [N, 9, 10, 9] | 七帧棋盘、行棋方（红 -1，黑 +1）、未吃子步数 |
+| action_offsets | uint32 [N+1] | 每个局面在动作数组中的起止偏移 |
+| action_ids | uint16 [M] | 按局面拼接的合法动作 |
+| values | float32 [N] | 行棋方胜率减负率 |
+| probabilities | float32 [M] | 与 action_ids 同序，每个局面独立归一化 |
 
-```
-[Header]  8 bytes
-  magic:            u32 = 0x32535843 ("CXS2")
-  num_samples:      u32
+评估结束后调用一次 `session.result()`，按输入顺序取出对局结果。提前退出时调用 `session.stop()` 取消任务并等待 Rust 线程结束。解题仍由 Rust 启动外部 Pikafish。
 
-[Sample × num_samples]  变长
-  position:         Position  (§6)
-  policy_count:     u16
-  policy:           (action: u16, probability: f32) × policy_count
-  value:            f32       (+1 胜 / -1 负 / 0 和，当前行棋方视角)
-```
+## 经验回放
 
-读入 batch 时，Python 解开历史走法并生成模型输入。策略损失在 `legal_moves` 指定的动作上归一化，未被访问的合法动作目标概率为零。
+Rust 的 `TrainData` 管理两个独立的 `ReplayBuffer`。监督和自对弈各有一个按接收顺序淘汰的缓存，每池容量由 REPLAY_BUFFER_CAPACITY 指定。单批内分别无放回采样，再统一解码和随机镜像。
 
-读取端也兼容旧的 `0x43585347` shard。旧样本保存棋子平面、未吃子计数、稀疏策略和胜负，使用全动作空间归一化。
+每次迭代从 `data` 取得四个 NumPy 数组，依次为 int8 局面、bool 合法动作掩码、float32 目标策略和 int64 胜和负类别。掩码和策略形状均为 [N, 8100]，胜、和、负分别对应 0、1、2。
 
----
+迭代器等待新样本时会检查推理线程状态和停止请求。限时测试可以调用 `data.next_batch(timeout=0.1)`，超时或结束时返回 `None`，用 `data.finished` 判断采样额度是否已耗尽。
 
-## 4. ONNX 模型 I/O
+监督目标比例从初始值线性过渡到稳定值，进度为累计自对弈接收量除以 `mix_transition_samples`，上限为 1。每批目标监督数量四舍五入。自对弈缓存或复用额度不足时用监督数据补齐。监督文件太小、无法提供目标数量时可增加自对弈占比。
 
-| 方向 | 名称 | shape | dtype | 说明 |
-|------|------|-------|-------|------|
-| input | `state` | `[batch, 99, 10, 9]` | float32 | 编码规则见 `docs/encode.mdc` |
-| output[0] | `policy` | `[batch, 8100]` | float32 | raw logits，softmax 由 MCTS 做 |
-| output[1] | `value` | `[batch, 1]` | float32 | tanh 输出，[-1, 1] |
+文件首轮读入的监督样本与新自对弈样本共同计入 `max_samples` 和学习率进度。文件读完后，能放入缓存的样本直接复用，更大的文件按监督采样消耗滚动重读。重读不产生额外训练额度，因此首轮额度用完后需要等待自对弈供样。
 
----
+预热量取配置值、容量和样本上限中最小值，至少为一个批次。每次采样后，累计采样量不能超过累计接收量乘以复用率。达到接收上限后用完剩余的完整批次额度，再结束训练。
 
-## 5. 清理机制
+## 监督文件与检查点
 
-### 模型
+局面中的行棋方按有符号单字节存储，红方为 -1，黑方为 1。展开棋盘状态和生成网络特征时保持该值。
 
-训练端对新发布的 PyTorch 和 ONNX 文件按 **3 个版本**保留。
+监督文件逐帧存储，每帧以小端 u32 标注正文长度。正文是连续样本，每条以小端 u16 标注包含自身在内的总长度。样本依次存储局面、合法动作数量和列表、稀疏目标策略以及行棋方视角的终局值。编码见 `engine/src/selfplay.rs`，解码见 `engine/src/sample.rs`。
 
-### Shard
-
-training 将 shard 加载进 replay buffer 后，移入 `local/samples/archive/`。archive 目录仅用于事后分析，可定期手动清理。
-
----
-
-## 6. Unix socket
-
-Rust 监听 `/tmp/chess_inference.sock` 和 `/tmp/chess_training.sock`，Python 分别连接。每帧以小端 `u32` 记录正文长度，不含帧头自身的 4 字节。单帧正文最多 64 MiB。
-
-| 连接 | 方向 | 消息体字段，按顺序排列 |
-|------|------|------------------------|
-| 推理 | Rust → Python | `B: u32`、`action_offsets: u32 × (B+1)`、`State × B`、`action_ids: u16 × A` |
-| 推理 | Python → Rust | `values: f32 × B`、`probabilities: f32 × A` |
-| 训练 | Rust → Python | 连续的 `TrainingSample`，无需应答 |
-
-```
-[TrainingSample]
-  sample_size:      u16       整条样本字节数，包含自身的 2 字节
-  position:         Position
-  policy:           (action: u16, probability: f32) × N
-  value:            f32       行棋方视角的终局结果
-
-[State]
-  board:            u8 × 90   ([y][x] 展平，黑方底线为 y = 0)
-  side_to_move:     u8        (红 0，黑 1)
-  no_capture_plies: u8
-  recent_count:     u8
-  recent_moves:     (action: u16, captured_piece_index: u8) × 6，最新在前，空位填零
-
-[Position]
-  state:            State
-  legal_count:      u16
-  legal_moves:      u16 × legal_count
-```
-
-自对弈在同一条推理连接上最多允许两批请求同时等待应答。Python 用两个独立缓冲区交替预取，严格按请求顺序返回结果。Rust 按相同顺序分发结果，分发完成后才释放该批额度。残局评估和 Arena 每条连接最多一批在途。
-
-推理每批包含 B 个局面，State 固定为 111 字节。动作偏移从 0 开始，以动作个数计，最后一个偏移是总动作数 A。请求和回复按同一偏移表切分每个局面的动作和概率。
-
-训练样本按小端序编码。读完 Position 后，距样本末尾的剩余字节数减去 value 的 4 字节，再除以 6 即为策略条目数 N。Python 按 sample_size 切分样本，缓存从 Position 到 value 的视图。
-
-走法编号使用固定棋盘坐标，推理按收到的合法动作顺序返回概率。训练连接每批最多发送 4096 条样本，通道关闭时发送剩余样本。
+`data.snapshot()` 返回二进制数据，包含两池各自的接收和采样量、监督文件首轮计数和下一帧偏移、未消费的帧尾以及从旧到新的缓存样本。比例按当前参数与已恢复的自对弈计数计算。恢复时 `data.restore(state)` 直接定位文件偏移，缩小容量会保留最新样本。检查点不保存进行中的棋局或随机数生成器状态。

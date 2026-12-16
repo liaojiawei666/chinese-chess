@@ -1,11 +1,9 @@
-use std::future::Future;
-
 use rand::rngs::SmallRng;
 use rand_distr::{Distribution, Gamma};
 
 use crate::rule::{ChessGame, Color, GameStatus, Move};
 
-use super::evaluator::{EvalReq, Evaluator};
+use crate::inference::{Evaluator, Position};
 
 pub struct RootNoise<'a> {
     /// 根节点狄利克雷噪声的浓度参数。
@@ -55,6 +53,44 @@ pub struct EdgeStats {
     pub outcome: Option<Outcome>,
 }
 
+enum Leaf {
+    Proven(Proof),
+    Pending(Vec<Move>, Position),
+}
+
+impl Leaf {
+    fn from_game(game: &mut ChessGame) -> Self {
+        let status = game.status();
+        if status.is_terminal() {
+            return Self::Proven(Proof {
+                outcome: terminal_outcome(status, game.board().side_to_move()),
+                best_move: None,
+            });
+        }
+
+        let moves = game.legal_moves();
+        if let Some(mv) = game.find_immediate_win(&moves) {
+            return Self::Proven(Proof {
+                outcome: Outcome::Win,
+                best_move: Some(mv),
+            });
+        }
+
+        let position = Position::from_game(game, &moves);
+        Self::Pending(moves, position)
+    }
+
+    async fn expand(self, evaluator: &mut impl Evaluator) -> anyhow::Result<(Node, f32)> {
+        match self {
+            Self::Proven(proof) => Ok((Node::proven(proof), proof.outcome.value())),
+            Self::Pending(moves, position) => {
+                let response = evaluator.evaluate(position).await?;
+                Ok((Node::new(moves, response.legal_action_prob), response.value))
+            }
+        }
+    }
+}
+
 struct Node {
     edges: Vec<Edge>,
     /// 当前节点行棋方视角。
@@ -62,6 +98,29 @@ struct Node {
 }
 
 impl Node {
+    fn new(moves: Vec<Move>, priors: Vec<f32>) -> Self {
+        assert_eq!(moves.len(), priors.len(), "policy length mismatch");
+        let edges = moves
+            .into_iter()
+            .zip(priors)
+            .map(|(mv, prior)| Edge {
+                mv,
+                prior,
+                visit_count: 0,
+                total_value: 0.0,
+                child: None,
+            })
+            .collect();
+        Self { edges, proof: None }
+    }
+
+    fn proven(proof: Proof) -> Self {
+        Self {
+            edges: vec![],
+            proof: Some(proof),
+        }
+    }
+
     fn infer_proof(&self) -> Option<Proof> {
         let mut draw = None;
         let mut unknown = false;
@@ -71,7 +130,7 @@ impl Node {
                     return Some(Proof {
                         outcome: Outcome::Win,
                         best_move: Some(edge.mv),
-                    })
+                    });
                 }
                 Some(Outcome::Draw) => draw = Some(edge.mv),
                 Some(Outcome::Loss) => {}
@@ -158,13 +217,13 @@ impl Mcts {
         c_puct: f32,
         evaluator: &mut impl Evaluator,
         root_noise: Option<RootNoise<'_>>,
-    ) -> SearchResult {
+    ) -> anyhow::Result<SearchResult> {
         if self.root.is_none() {
-            self.root = Some(Box::new(Self::expand_leaf(game, evaluator).await.0));
+            self.root = Some(Box::new(Leaf::from_game(game).expand(evaluator).await?.0));
         }
         let root = self.root.as_deref_mut().unwrap();
         if let Some(proof) = root.proof {
-            return SearchResult::Proven(proof);
+            return Ok(SearchResult::Proven(proof));
         }
         let edges = &root.edges;
         let sampled_noise =
@@ -174,12 +233,12 @@ impl Mcts {
             .map(|(samples, fraction)| (samples.as_slice(), *fraction));
 
         for _ in 0..num_simulations {
-            Self::simulate_once(root, game, c_puct, noise, evaluator).await;
+            Self::simulate_once(root, game, c_puct, noise, evaluator).await?;
             if let Some(proof) = root.proof {
-                return SearchResult::Proven(proof);
+                return Ok(SearchResult::Proven(proof));
             }
         }
-        SearchResult::Unproven(
+        Ok(SearchResult::Unproven(
             root.edges
                 .iter()
                 .map(|e| EdgeStats {
@@ -188,7 +247,7 @@ impl Mcts {
                     outcome: e.outcome(),
                 })
                 .collect(),
-        )
+        ))
     }
 
     /// 执行一次 MCTS 模拟，更新路径统计并恢复根局面。
@@ -198,7 +257,7 @@ impl Mcts {
         c_puct: f32,
         mut noise: Option<(&[f32], f32)>,
         evaluator: &mut impl Evaluator,
-    ) {
+    ) -> anyhow::Result<()> {
         let mut path = Vec::new();
         let mut cur = &mut *root;
         let slot = loop {
@@ -212,14 +271,15 @@ impl Mcts {
             }
             cur = edge.child.as_deref_mut().unwrap();
         };
-        // 请求已保存叶局面，等待推理前恢复棋局。
-        let expansion = Self::expand_leaf(game, evaluator);
+        // 保存叶局面，等待推理前恢复棋局。
+        let leaf = Leaf::from_game(game);
         for _ in &path {
             game.undo_move();
         }
-        let (node, value) = expansion.await;
+        let (node, value) = leaf.expand(evaluator).await?;
         *slot = Some(Box::new(node));
         Self::backpropagate(root, &path, value);
+        Ok(())
     }
 
     pub fn apply_move(&mut self, mv: Move) {
@@ -227,54 +287,6 @@ impl Mcts {
             .root
             .take()
             .and_then(|root| root.edges.into_iter().find(|e| e.mv == mv)?.child);
-    }
-
-    /// 立即读取叶局面，返回可在撤销试走后等待的评估任务。
-    fn expand_leaf<'a>(
-        game: &mut ChessGame,
-        evaluator: &'a mut impl Evaluator,
-    ) -> impl Future<Output = (Node, f32)> + Send + 'a {
-        let status = game.status();
-        let side_to_move = game.board().side_to_move();
-        let position = (!status.is_terminal()).then(|| {
-            let legal_moves = game.legal_moves();
-            let request = EvalReq::from_game(game, legal_moves.iter().copied());
-            (legal_moves, request)
-        });
-
-        async move {
-            let Some((legal_moves, request)) = position else {
-                let outcome = terminal_outcome(status, side_to_move);
-                return (
-                    Node {
-                        edges: vec![],
-                        proof: Some(Proof {
-                            outcome,
-                            best_move: None,
-                        }),
-                    },
-                    outcome.value(),
-                );
-            };
-            let response = evaluator.evaluate(request).await;
-            assert_eq!(
-                legal_moves.len(),
-                response.legal_action_prob.len(),
-                "policy length mismatch"
-            );
-            let edges = legal_moves
-                .into_iter()
-                .zip(response.legal_action_prob)
-                .map(|(mv, prior)| Edge {
-                    mv,
-                    prior,
-                    visit_count: 0,
-                    total_value: 0.0,
-                    child: None,
-                })
-                .collect();
-            (Node { edges, proof: None }, response.value)
-        }
     }
 
     /// 自底向上回传，只有子节点首次得到证明时才检查父节点。
@@ -332,8 +344,8 @@ fn terminal_outcome(status: GameStatus, side_to_move: Color) -> Outcome {
 
 #[cfg(test)]
 mod solver_tests {
-    use super::super::evaluator::UniformEvaluator;
     use super::*;
+    use crate::inference::UniformEvaluator;
 
     #[test]
     fn proof_requires_all_replies_except_for_a_winning_move() {
@@ -371,32 +383,33 @@ mod solver_tests {
     }
 
     #[tokio::test]
-    async fn mate_stops_search_and_preserves_terminal_child() {
+    async fn mate_is_proven_without_simulation_or_evaluation() {
+        struct NoEvaluation;
+        impl Evaluator for NoEvaluation {
+            async fn evaluate(&self, _: Position) -> anyhow::Result<crate::inference::Evaluation> {
+                panic!("mate should skip evaluation")
+            }
+        }
+
         let mut game = ChessGame::from_fen("4k4/3R5/5R3/9/9/4P4/9/9/9/4K4 w").unwrap();
         let mut tree = Mcts::new();
         let SearchResult::Proven(proof) = tree
-            .search(&mut game, 128, 1.5, &mut UniformEvaluator, None)
+            .search(&mut game, 0, 1.5, &mut NoEvaluation, None)
             .await
+            .unwrap()
         else {
             panic!("expected mate")
         };
         assert_eq!(proof.outcome, Outcome::Win);
         let mv = proof.best_move.unwrap();
-        assert!(
-            tree.root
-                .as_ref()
-                .unwrap()
-                .edges
-                .iter()
-                .map(|e| e.visit_count)
-                .sum::<u32>()
-                < 128
-        );
+        assert_eq!(game.moves().count(), 0);
+        assert!(!game.status().is_terminal());
         assert!(game.apply_move(mv).unwrap().is_terminal());
         tree.apply_move(mv);
         assert!(matches!(
             tree.search(&mut game, 0, 1.5, &mut UniformEvaluator, None)
-                .await,
+                .await
+                .unwrap(),
             SearchResult::Proven(Proof {
                 outcome: Outcome::Loss,
                 best_move: None

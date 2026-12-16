@@ -5,7 +5,7 @@ use crate::constants::{ACTION_SPACE_SIZE, BOARD_HEIGHT, BOARD_WIDTH, SQUARE_COUN
 use super::piece::{Color, Piece, PieceIndex, PieceKind};
 use super::zobrist::ZobristTable;
 
-type Squares<T> = [[T; BOARD_WIDTH as usize]; BOARD_HEIGHT as usize];
+pub(super) type Squares<T> = [[T; BOARD_WIDTH as usize]; BOARD_HEIGHT as usize];
 
 pub type PieceIndexBoard = Squares<PieceIndex>;
 
@@ -26,9 +26,9 @@ pub struct Board {
     /// 所有棋盘共享的 Zobrist 随机数表，用于走棋时增量更新哈希。
     zobrist_table: &'static ZobristTable,
     /// 连续未吃子的着数，每方走一着加一，吃子时清零。
-    no_capture_plies: u32,
+    no_capture_plies: u8,
     /// 完整回合编号，标准开局从一开始，黑方走完一着后加一。
-    fullmove_number: u32,
+    fullmove_number: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,7 +66,24 @@ pub struct Move {
     to: Position,
 }
 
+impl std::fmt::Display for Move {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bytes = self.uci_bytes();
+        f.write_str(std::str::from_utf8(&bytes).expect("UCI moves are ASCII"))
+    }
+}
+
 impl Move {
+    /// UCI 从红方底线向上数行，棋盘坐标从黑方底线向下数行。
+    pub(crate) fn uci_bytes(self) -> [u8; 4] {
+        [
+            b'a' + self.from.x() as u8,
+            b'9' - self.from.y() as u8,
+            b'a' + self.to.x() as u8,
+            b'9' - self.to.y() as u8,
+        ]
+    }
+
     pub fn new(from: Position, to: Position) -> Move {
         Move { from, to }
     }
@@ -121,9 +138,9 @@ pub(super) struct MoveInfo {
     /// 这一着走之前的局面哈希，悔棋时恢复。
     before_zobrist_hash: u64,
     /// 这一着走之前的连续未吃子着数，悔棋时恢复。
-    before_no_capture_plies: u32,
+    before_no_capture_plies: u8,
     /// 这一着走之前的完整回合编号，悔棋时恢复。
-    before_fullmove_number: u32,
+    before_fullmove_number: u16,
 }
 
 impl MoveInfo {
@@ -132,77 +149,13 @@ impl MoveInfo {
     }
 }
 
-fn parse_fen_squares(board_str: &str) -> Result<Squares<Option<Piece>>, String> {
-    let mut squares: Squares<Option<Piece>> = [[None; BOARD_WIDTH as usize]; BOARD_HEIGHT as usize];
-    let mut piece_id: u8 = 0;
-
-    let rows: Vec<&str> = board_str.split('/').collect();
-    if rows.len() != BOARD_HEIGHT as usize {
-        return Err(format!(
-            "FEN should have {} rows, got {}",
-            BOARD_HEIGHT,
-            rows.len()
-        ));
-    }
-
-    for (y, row) in rows.iter().enumerate() {
-        let mut x: usize = 0;
-        for ch in row.chars() {
-            if let Some(digit) = ch.to_digit(10) {
-                x += digit as usize;
-            } else {
-                let (color, kind) = match ch {
-                    'K' => (Color::Red, PieceKind::King),
-                    'A' => (Color::Red, PieceKind::Advisor),
-                    'B' | 'E' => (Color::Red, PieceKind::Elephant),
-                    'N' | 'H' => (Color::Red, PieceKind::Horse),
-                    'R' => (Color::Red, PieceKind::Rook),
-                    'C' => (Color::Red, PieceKind::Cannon),
-                    'P' => (Color::Red, PieceKind::Pawn),
-                    'k' => (Color::Black, PieceKind::King),
-                    'a' => (Color::Black, PieceKind::Advisor),
-                    'b' | 'e' => (Color::Black, PieceKind::Elephant),
-                    'n' | 'h' => (Color::Black, PieceKind::Horse),
-                    'r' => (Color::Black, PieceKind::Rook),
-                    'c' => (Color::Black, PieceKind::Cannon),
-                    'p' => (Color::Black, PieceKind::Pawn),
-                    _ => return Err(format!("unknown FEN char: {}", ch)),
-                };
-                piece_id += 1;
-                squares[y][x] = Some(Piece::new(piece_id, color, kind));
-                x += 1;
-            }
-        }
-        if x != BOARD_WIDTH as usize {
-            return Err(format!(
-                "row {} has width {}, expected {}",
-                y, x, BOARD_WIDTH
-            ));
-        }
-    }
-
-    Ok(squares)
-}
-
 impl Board {
-    pub fn from_fen(fen: &str) -> Result<Board, String> {
-        let parts: Vec<&str> = fen.split_whitespace().collect();
-        if parts.is_empty() {
-            return Err("empty FEN string".into());
-        }
-
-        let squares = parse_fen_squares(parts[0])?;
-
-        let side_to_move = if parts.len() > 1 && parts[1] == "b" {
-            Color::Black
-        } else {
-            Color::Red
-        };
-
-        let no_capture_plies: u32 = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
-
-        let fullmove_number: u32 = parts.get(5).and_then(|s| s.parse().ok()).unwrap_or(1);
-
+    pub(super) fn from_parts(
+        squares: Squares<Option<Piece>>,
+        side_to_move: Color,
+        no_capture_plies: u8,
+        fullmove_number: u16,
+    ) -> Self {
         let mut piece_pos_map = HashMap::new();
         let mut red_king_pos = Position::new(0, 0);
         let mut black_king_pos = Position::new(0, 0);
@@ -231,7 +184,7 @@ impl Board {
             zobrist_hash ^= zobrist_table.get_side_to_move_hash();
         }
 
-        Ok(Board {
+        Self {
             squares,
             piece_pos_map,
             red_king_pos,
@@ -241,12 +194,7 @@ impl Board {
             zobrist_table,
             no_capture_plies,
             fullmove_number,
-        })
-    }
-
-    pub fn start_pos() -> Board {
-        Board::from_fen("rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1")
-            .expect("start FEN is always valid")
+        }
     }
 
     pub(super) fn make_move(&mut self, mv: Move) -> MoveInfo {
@@ -392,11 +340,11 @@ impl Board {
         self.side_to_move
     }
 
-    pub fn no_capture_plies(&self) -> u32 {
+    pub fn no_capture_plies(&self) -> u8 {
         self.no_capture_plies
     }
 
-    pub fn fullmove_number(&self) -> u32 {
+    pub fn fullmove_number(&self) -> u16 {
         self.fullmove_number
     }
 

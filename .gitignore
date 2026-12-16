@@ -1,3 +1,5 @@
+.DS_Store
+.pytest_cache/
 .pycache/
 __pycache__/
 *.pyc
@@ -23,7 +25,6 @@ __pycache__/
 
 # 导出的模型权重（本地 `export_initial_model.py` / train 生成，勿入库）
 /data/models/
-/trainer/data/models/
 *.pt
 
 # Rust build output
@@ -34,8 +35,9 @@ flamegraph.svg
 # Python venv
 .venv/
 
-# Python version (per-machine, not committed)
+# Pin the project interpreter at repository root
 .python-version
+!/.python-version
 
 # Environment variables (per-machine)
 .env
@@ -43,3 +45,6 @@ flamegraph.svg
 local
 
 config.local.json
+
+!/data/arena/fixed.json
+!/data/arena/queue.json

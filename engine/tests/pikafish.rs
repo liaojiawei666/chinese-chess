@@ -1,7 +1,5 @@
-include!("../src/main.rs");
-
-use crate::player::{PikafishPlayer, PikafishPlayerConfig, Player};
-use crate::rule::ChessGame;
+use engine::player::{PikafishPlayer, PikafishPlayerConfig, Player};
+use engine::rule::ChessGame;
 
 #[tokio::test]
 #[ignore = "requires the local Pikafish executable and pikafish.nnue"]
@@ -17,21 +15,22 @@ async fn concurrent_players_and_new_game() -> anyhow::Result<()> {
         ChessGame::from_fen("2baka3/3P3N1/bN7/7nc/9/4C1P2/P5n1P/B3R3B/4Apr2/2RAK3c w - - 0 1")
             .unwrap();
     let board = game.board().clone();
-    let (red, other) = tokio::join!(first.best_move(&mut game), second.best_move(&mut endgame));
+    let (red, other) =
+        tokio::try_join!(first.best_move(&mut game), second.best_move(&mut endgame))?;
     assert_eq!(game.board(), &board);
     endgame.apply_move(other).unwrap();
     game.apply_move(red).unwrap();
     first.apply_move(red);
 
-    let black = first.try_best_move(&mut game).await?;
+    let black = first.best_move(&mut game).await?;
     game.apply_move(black).unwrap();
     game.undo_move();
     assert!(game
         .legal_moves()
-        .contains(&first.try_best_move(&mut game).await?));
+        .contains(&first.best_move(&mut game).await?));
 
     second.new_game().await?;
-    let reply = second.try_best_move(&mut game).await?;
+    let reply = second.best_move(&mut game).await?;
     game.apply_move(reply).unwrap();
     drop((first, second));
     worker.await??;
@@ -41,7 +40,7 @@ async fn concurrent_players_and_new_game() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires the local Pikafish executable and pikafish.nnue"]
 async fn pikafish_endgames() -> anyhow::Result<()> {
-    use crate::rule::Color;
+    use engine::rule::Color;
 
     #[derive(Clone, serde::Deserialize)]
     struct Endgame {
@@ -69,7 +68,7 @@ async fn pikafish_endgames() -> anyhow::Result<()> {
         games.spawn(async move {
             let mut game = ChessGame::from_fen(&case.fen).expect(&case.title);
             assert!(!game.status().is_terminal(), "{}", case.title);
-            let status = arena::play_game(&mut game, &mut red, &mut black, usize::MAX).await?;
+            let status = engine::play_game(&mut game, &mut red, &mut black, usize::MAX).await?;
             let winner = status.winner().map(|side| match side {
                 Color::Red => "red",
                 Color::Black => "black",

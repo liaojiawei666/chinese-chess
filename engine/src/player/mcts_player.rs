@@ -1,9 +1,9 @@
 use rand::distributions::{Distribution, WeightedIndex};
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 
-use super::evaluator::Evaluator;
 use super::mcts::{Mcts, Outcome, RootNoise, SearchResult};
 use super::Player;
+use crate::inference::Evaluator;
 use crate::rule::{ChessGame, Move};
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -82,15 +82,8 @@ impl<E: Evaluator> MctsPlayer<E> {
     pub fn policy_weights(&self) -> &[(Move, u32)] {
         &self.weights
     }
-}
 
-impl<E: Evaluator> Player for MctsPlayer<E> {
-    async fn new_game(&mut self) -> anyhow::Result<()> {
-        MctsPlayer::new_game(self);
-        Ok(())
-    }
-
-    async fn best_move(&mut self, game: &mut ChessGame) -> Move {
+    pub(crate) async fn select_move(&mut self, game: &mut ChessGame) -> anyhow::Result<Move> {
         let config = self.config;
         let (temperature, fraction) = config.exploration(game.moves().count());
         let noise = (fraction > 0.0).then_some(RootNoise {
@@ -107,7 +100,7 @@ impl<E: Evaluator> Player for MctsPlayer<E> {
                 &mut self.evaluator,
                 noise,
             )
-            .await;
+            .await?;
         self.weights = match result {
             SearchResult::Proven(proof) => {
                 vec![(proof.best_move.expect("cannot play a terminal position"), 1)]
@@ -118,20 +111,22 @@ impl<E: Evaluator> Player for MctsPlayer<E> {
                 .map(|e| (e.mv, e.visits))
                 .collect(),
         };
-        sample_with_temperature(&self.weights, temperature, &mut self.rng)
+        Ok(sample_with_temperature(
+            &self.weights,
+            temperature,
+            &mut self.rng,
+        ))
+    }
+}
+
+impl<E: Evaluator> Player for MctsPlayer<E> {
+    async fn new_game(&mut self) -> anyhow::Result<()> {
+        MctsPlayer::new_game(self);
+        Ok(())
     }
 
-    // 评估对战通过 try_best_move 选招，自对弈直接使用 best_move。
-    async fn try_best_move(&mut self, game: &mut ChessGame) -> anyhow::Result<Move> {
-        let start = std::time::Instant::now();
-        let mv = self.best_move(game).await;
-        let notation = super::uci_move(mv);
-        tracing::info!(
-            ply = game.moves().count() + 1,
-            mcts_move = std::str::from_utf8(&notation)?,
-            elapsed_ms = start.elapsed().as_millis() as u64,
-            "MCTS 选招"
-        );
+    async fn best_move(&mut self, game: &mut ChessGame) -> anyhow::Result<Move> {
+        let mv = self.select_move(game).await?;
         Ok(mv)
     }
 

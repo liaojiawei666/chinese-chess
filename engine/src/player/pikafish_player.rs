@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{uci_move, Player};
+use super::Player;
 use crate::rule::{ChessGame, Move};
 
 #[derive(serde::Deserialize)]
@@ -43,7 +44,7 @@ impl PikafishPlayer {
 }
 
 impl Player for PikafishPlayer {
-    async fn try_best_move(&mut self, game: &mut ChessGame) -> Result<Move> {
+    async fn best_move(&mut self, game: &mut ChessGame) -> Result<Move> {
         ensure!(
             !game.status().is_terminal(),
             "cannot search a terminal position"
@@ -64,14 +65,8 @@ impl Player for PikafishPlayer {
             .context("missing bestmove")?;
         game.legal_moves()
             .into_iter()
-            .find(|&mv| uci_move(mv) == notation.as_bytes())
+            .find(|&mv| mv.uci_bytes() == notation.as_bytes())
             .with_context(|| format!("illegal Pikafish move: {notation}"))
-    }
-
-    async fn best_move(&mut self, game: &mut ChessGame) -> Move {
-        self.try_best_move(game)
-            .await
-            .expect("Pikafish search failed")
     }
 }
 
@@ -181,8 +176,7 @@ fn position_command(game: &ChessGame) -> String {
         if index == 0 {
             command.push_str(" moves");
         }
-        command.push(' ');
-        command.push_str(std::str::from_utf8(&uci_move(mv)).unwrap());
+        write!(command, " {mv}").unwrap();
     }
     command
 }

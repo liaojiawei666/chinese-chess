@@ -1,8 +1,6 @@
-include!("../src/main.rs");
-
-use player::{PikafishPlayer, PikafishPlayerConfig, Player};
+use engine::player::{PikafishPlayer, PikafishPlayerConfig, Player};
+use engine::rule::{ChessGame, Move, Position};
 use rand::{seq::SliceRandom, SeedableRng};
-use rule::{ChessGame, Move, Position};
 
 #[derive(serde::Deserialize)]
 struct Case {
@@ -46,7 +44,7 @@ async fn pikafish_qps() -> anyhow::Result<()> {
             }
             let (mut player, worker) = PikafishPlayer::start(config).await?;
             for game in &mut positions[..24] {
-                player.try_best_move(game).await?;
+                player.best_move(game).await?;
             }
             let mut games = tokio::task::JoinSet::new();
             let mut pending = positions.into_iter().skip(24);
@@ -57,7 +55,7 @@ async fn pikafish_qps() -> anyhow::Result<()> {
                         break;
                     };
                     let mut opponent = player.clone();
-                    games.spawn(async move { opponent.try_best_move(&mut game).await });
+                    games.spawn(async move { opponent.best_move(&mut game).await });
                 }
                 let Some(result) = games.join_next().await else {
                     break;

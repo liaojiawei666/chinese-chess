@@ -1,4 +1,5 @@
 mod board;
+mod fen;
 mod game;
 mod judge;
 mod legal_moves;
@@ -10,3 +11,6 @@ pub use game::{ChessGame, MoveError};
 pub use judge::{GameStatus, GameStatusReason};
 pub use legal_moves::MoveValidationReason;
 pub use piece::{Color, Piece, PieceKind};
+
+#[cfg(test)]
+mod tests;

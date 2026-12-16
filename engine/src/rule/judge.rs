@@ -124,8 +124,10 @@ pub(super) fn adjudicate(
     }
 
     let completed_rounds = board.fullmove_number().saturating_sub(1);
-    let total_plies = u64::from(completed_rounds) * 2 + u64::from(side == Color::Black);
-    if total_plies >= u64::from(MAX_TOTAL_PLIES) {
+    let total_plies = completed_rounds
+        .saturating_mul(2)
+        .saturating_add(u16::from(side == Color::Black));
+    if total_plies >= MAX_TOTAL_PLIES {
         return GameStatus::terminal(GameStatusReason::MaxMoves, None);
     }
 

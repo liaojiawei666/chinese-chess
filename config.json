@@ -1,6 +1,6 @@
 {
   "device": "cuda",
-  "total_samples": 50000000,
+  "total_samples": 100000000,
   "network": {
     "hidden_channels": 128,
     "residual_blocks": 10,

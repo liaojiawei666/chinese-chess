@@ -1,5 +1,5 @@
 use super::board::{in_board, Board, Move, Position};
-use super::piece::{is_attacked, pseudo_attackers_of, pseudo_moves_for_piece, Color, Piece};
+use super::piece::{pseudo_attackers_of, pseudo_moves_for_piece, Color, Piece};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveValidationReason {
@@ -33,15 +33,12 @@ pub(super) fn attackers_of(
     target_pos: Position,
     attacker_color: Color,
 ) -> Vec<(Piece, Position)> {
-    let candidates = pseudo_attackers_of(board, target_pos, attacker_color);
-    let mut result = Vec::new();
-    for (piece, pos) in candidates {
-        let mv = Move::new(pos, target_pos);
-        if check_after_move(board, mv, attacker_color).is_ok() {
-            result.push((piece, pos));
-        }
-    }
-    result
+    // 后续逐着试走需要可变借用棋盘，先收集候选攻击者。
+    let mut candidates: Vec<_> = pseudo_attackers_of(board, target_pos, attacker_color).collect();
+    candidates.retain(|&(_, pos)| {
+        check_after_move(board, Move::new(pos, target_pos), attacker_color).is_ok()
+    });
+    candidates
 }
 
 /// 校验当前行棋方的一步棋，试走完成后恢复棋盘。
@@ -84,13 +81,6 @@ pub(super) fn legal_moves(board: &mut Board, side: Color) -> Vec<Move> {
     moves
 }
 
-pub(super) fn legal_moves_for_piece(board: &mut Board, pos: Position) -> Vec<Move> {
-    let Some(piece) = board.get_piece_at(pos) else {
-        return Vec::new();
-    };
-    legal_moves_from(board, pos, piece).collect()
-}
-
 fn legal_moves_from(
     board: &mut Board,
     pos: Position,
@@ -120,7 +110,7 @@ fn king_safety(board: &Board, color: Color) -> Result<(), MoveValidationReason> 
     if board.count_pieces_between(king_pos, enemy_king_pos) == Some(0) {
         return Err(MoveValidationReason::KingsFace);
     }
-    if is_attacked(board, king_pos, enemy) {
+    if pseudo_attackers_of(board, king_pos, enemy).next().is_some() {
         return Err(MoveValidationReason::LeavesKingInCheck);
     }
     Ok(())
