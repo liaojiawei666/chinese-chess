@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::constants::{ACTION_SPACE_SIZE, BOARD_HEIGHT, BOARD_WIDTH, SQUARE_COUNT};
 
 use super::piece::{Color, Piece, PieceIndex, PieceKind};
@@ -13,18 +11,14 @@ pub type PieceIndexBoard = Squares<PieceIndex>;
 pub struct Board {
     /// 棋盘格按 `squares[y][x]` 存放，黑方底线为 `y = 0`，空格为 `None`。
     squares: Squares<Option<Piece>>,
-    /// 当前在盘棋子的位置索引，用于按棋子查找位置和枚举走法。
-    piece_pos_map: HashMap<Piece, Position>,
-    /// 红方帅的位置缓存。
-    red_king_pos: Position,
-    /// 黑方将的位置缓存。
-    black_king_pos: Position,
+    /// 当前在盘棋子的位置索引，按红黑分槽存放，用于直接枚举走法。
+    pieces_by_color: [[Option<(Piece, Square)>; 16]; 2],
+    /// 红黑双方将/帅的位置缓存，按 `Color::index()` 索引。
+    king_pos: [Square; 2],
     /// 下一着由哪一方走。
     side_to_move: Color,
     /// 当前局面哈希，由棋子的颜色、种类、位置及行棋方决定，用于识别重复局面。
     zobrist_hash: u64,
-    /// 所有棋盘共享的 Zobrist 随机数表，用于走棋时增量更新哈希。
-    zobrist_table: &'static ZobristTable,
     /// 连续未吃子的着数，每方走一着加一，吃子时清零。
     no_capture_plies: u8,
     /// 完整回合编号，标准开局从一开始，黑方走完一着后加一。
@@ -32,14 +26,14 @@ pub struct Board {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Position {
+pub struct Square {
     x: i8,
     y: i8,
 }
 
-impl Position {
-    pub fn new(x: i8, y: i8) -> Position {
-        Position { x, y }
+impl Square {
+    pub fn new(x: i8, y: i8) -> Square {
+        Square { x, y }
     }
     pub fn x(self) -> i8 {
         self.x
@@ -49,8 +43,8 @@ impl Position {
         self.y
     }
 
-    pub(super) fn add(&self, x: i8, y: i8) -> Position {
-        Position {
+    pub(super) fn add(&self, x: i8, y: i8) -> Square {
+        Square {
             x: self.x + x,
             y: self.y + y,
         }
@@ -62,8 +56,8 @@ impl Position {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Move {
-    from: Position,
-    to: Position,
+    from: Square,
+    to: Square,
 }
 
 impl std::fmt::Display for Move {
@@ -84,7 +78,7 @@ impl Move {
         ]
     }
 
-    pub fn new(from: Position, to: Position) -> Move {
+    pub fn new(from: Square, to: Square) -> Move {
         Move { from, to }
     }
 
@@ -95,7 +89,7 @@ impl Move {
         }
         let action = i32::from(action);
         let position =
-            |square: i32| Position::new((square % BOARD_WIDTH) as i8, (square / BOARD_WIDTH) as i8);
+            |square: i32| Square::new((square % BOARD_WIDTH) as i8, (square / BOARD_WIDTH) as i8);
         Some(Self::new(
             position(action / SQUARE_COUNT),
             position(action % SQUARE_COUNT),
@@ -111,19 +105,12 @@ impl Move {
         (self.from.to_index() * SQUARE_COUNT + self.to.to_index()) as u16
     }
 
-    pub fn from(self) -> Position {
+    pub fn from(self) -> Square {
         self.from
     }
 
-    pub fn to(self) -> Position {
+    pub fn to(self) -> Square {
         self.to
-    }
-
-    pub fn opposite(self) -> Move {
-        Move {
-            from: self.to,
-            to: self.from,
-        }
     }
 }
 
@@ -144,6 +131,10 @@ pub(super) struct MoveInfo {
 }
 
 impl MoveInfo {
+    pub(super) fn mv(&self) -> Move {
+        self.mv
+    }
+
     pub(super) fn move_and_capture(&self) -> (Move, Option<Piece>) {
         (self.mv, self.target_piece)
     }
@@ -156,42 +147,34 @@ impl Board {
         no_capture_plies: u8,
         fullmove_number: u16,
     ) -> Self {
-        let mut piece_pos_map = HashMap::new();
-        let mut red_king_pos = Position::new(0, 0);
-        let mut black_king_pos = Position::new(0, 0);
+        let mut pieces_by_color = [[None; 16]; 2];
+        let mut king_pos = [Square::new(0, 0); 2];
+        let zobrist_table = ZobristTable::get();
+        let mut zobrist_hash: u64 = 0;
 
         for y in 0..BOARD_HEIGHT as usize {
             for x in 0..BOARD_WIDTH as usize {
                 if let Some(piece) = squares[y][x] {
-                    let pos = Position::new(x as i8, y as i8);
-                    piece_pos_map.insert(piece, pos);
+                    let pos = Square::new(x as i8, y as i8);
+                    pieces_by_color[piece.color().index()][piece.slot()] = Some((piece, pos));
+                    zobrist_hash ^= zobrist_table.get_piece_hash(piece, pos);
                     if piece.is_king() {
-                        match piece.color() {
-                            Color::Red => red_king_pos = pos,
-                            Color::Black => black_king_pos = pos,
-                        }
+                        king_pos[piece.color().index()] = pos;
                     }
                 }
             }
         }
 
-        let zobrist_table = ZobristTable::get();
-        let mut zobrist_hash: u64 = 0;
-        for (piece, pos) in piece_pos_map.iter() {
-            zobrist_hash ^= zobrist_table.get_piece_hash(*piece, *pos);
-        }
         if side_to_move == Color::Black {
             zobrist_hash ^= zobrist_table.get_side_to_move_hash();
         }
 
         Self {
             squares,
-            piece_pos_map,
-            red_king_pos,
-            black_king_pos,
+            pieces_by_color,
+            king_pos,
             side_to_move,
             zobrist_hash,
-            zobrist_table,
             no_capture_plies,
             fullmove_number,
         }
@@ -243,19 +226,16 @@ impl Board {
     }
 
     fn toggle_side_to_move(&mut self) {
-        self.zobrist_hash ^= self.zobrist_table.get_side_to_move_hash();
+        self.zobrist_hash ^= ZobristTable::get().get_side_to_move_hash();
         self.side_to_move = self.side_to_move.opposite();
     }
 
-    pub(super) fn king_pos(&self, color: Color) -> Position {
-        match color {
-            Color::Red => self.red_king_pos,
-            Color::Black => self.black_king_pos,
-        }
+    pub(super) fn king_pos(&self, color: Color) -> Square {
+        self.king_pos[color.index()]
     }
 
     /// Returns the piece at `pos`, or `None` for an empty or out-of-bounds square.
-    pub fn get_piece_at(&self, pos: Position) -> Option<Piece> {
+    pub fn get_piece_at(&self, pos: Square) -> Option<Piece> {
         *self.squares.get(pos.y as usize)?.get(pos.x as usize)?
     }
 
@@ -265,37 +245,34 @@ impl Board {
             .map(|row| row.map(|square| square.map_or(0, |piece| piece.to_index())))
     }
 
-    pub(super) fn is_pos_empty(&self, pos: Position) -> bool {
+    pub(super) fn is_pos_empty(&self, pos: Square) -> bool {
         self.get_piece_at(pos).is_none()
     }
 
-    fn place_piece_at(&mut self, pos: Position, piece: Piece) {
+    fn place_piece_at(&mut self, pos: Square, piece: Piece) {
         self.squares[pos.y as usize][pos.x as usize] = Some(piece);
-        self.piece_pos_map.insert(piece, pos);
-        self.zobrist_hash ^= self.zobrist_table.get_piece_hash(piece, pos);
+        self.pieces_by_color[piece.color().index()][piece.slot()] = Some((piece, pos));
+        self.zobrist_hash ^= ZobristTable::get().get_piece_hash(piece, pos);
         if piece.is_king() {
-            match piece.color() {
-                Color::Red => self.red_king_pos = pos,
-                Color::Black => self.black_king_pos = pos,
-            }
+            self.king_pos[piece.color().index()] = pos;
         }
     }
 
-    fn remove_piece_at(&mut self, pos: Position, piece: Piece) {
+    fn remove_piece_at(&mut self, pos: Square, piece: Piece) {
         self.squares[pos.y as usize][pos.x as usize] = None;
-        self.zobrist_hash ^= self.zobrist_table.get_piece_hash(piece, pos);
-        self.piece_pos_map.remove(&piece);
+        self.zobrist_hash ^= ZobristTable::get().get_piece_hash(piece, pos);
+        self.pieces_by_color[piece.color().index()][piece.slot()] = None;
     }
 
     /// 统计两个坐标之间（不含端点）的棋子数量。
     /// 两点必须在同一行或同一列，否则返回 None。
-    pub(super) fn count_pieces_between(&self, a: Position, b: Position) -> Option<u8> {
+    pub(super) fn count_pieces_between(&self, a: Square, b: Square) -> Option<u8> {
         if a.x == b.x {
             let min_y = a.y.min(b.y) + 1;
             let max_y = a.y.max(b.y);
             let mut count = 0u8;
             for y in min_y..max_y {
-                if !self.is_pos_empty(Position::new(a.x, y)) {
+                if !self.is_pos_empty(Square::new(a.x, y)) {
                     count += 1;
                 }
             }
@@ -305,7 +282,7 @@ impl Board {
             let max_x = a.x.max(b.x);
             let mut count = 0u8;
             for x in min_x..max_x {
-                if !self.is_pos_empty(Position::new(x, a.y)) {
+                if !self.is_pos_empty(Square::new(x, a.y)) {
                     count += 1;
                 }
             }
@@ -316,14 +293,14 @@ impl Board {
     }
 
     /// 获取指定颜色方的所有棋子及其位置。
-    pub(super) fn pieces_of(&self, color: Color) -> Vec<(Piece, Position)> {
-        self.pieces()
-            .filter(|(piece, _)| piece.color() == color)
-            .collect()
+    pub(super) fn pieces_of(&self, color: Color) -> impl Iterator<Item = (Piece, Square)> + use<> {
+        self.pieces_by_color[color.index()].into_iter().flatten()
     }
 
-    pub(super) fn pieces(&self) -> impl Iterator<Item = (Piece, Position)> + '_ {
-        self.piece_pos_map.iter().map(|(&piece, &pos)| (piece, pos))
+    pub(super) fn pieces(&self) -> impl Iterator<Item = (Piece, Square)> + '_ {
+        self.pieces_by_color
+            .iter()
+            .flat_map(|side| side.iter().flatten().copied())
     }
 
     /// 盘上只有将帅、仕士和相象。
@@ -353,11 +330,11 @@ impl Board {
     }
 }
 
-pub(super) fn in_board(pos: Position) -> bool {
+pub(super) fn in_board(pos: Square) -> bool {
     pos.x >= 0 && (pos.x as i32) < BOARD_WIDTH && pos.y >= 0 && (pos.y as i32) < BOARD_HEIGHT
 }
 
-pub(super) fn in_palace(color: Color, pos: Position) -> bool {
+pub(super) fn in_palace(color: Color, pos: Square) -> bool {
     if pos.x < 3 || pos.x > 5 {
         return false;
     }

@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>中国象棋 · AI 人机对弈</title>
+<style>
+  :root {
+    --bg: #181a1f;
+    --panel: #22262e;
+    --border: #323846;
+    --text: #e8ecf1;
+    --muted: #98a2b3;
+    --accent: #d97706;
+    --red: #c81e1e;
+    --black: #1f2937;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    min-height: 100vh;
+    padding: 20px;
+  }
+  .layout {
+    display: flex;
+    gap: 24px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .board-wrap {
+    background: #c89b60;
+    padding: 14px;
+    border-radius: 12px;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.45);
+    border: 2px solid #8a6230;
+    user-select: none;
+  }
+  svg#board {
+    display: block;
+    width: 504px;
+    height: 560px;
+    cursor: pointer;
+  }
+  .sidebar {
+    width: 320px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .title {
+    font-size: 18px;
+    font-weight: 700;
+    margin: 0 0 6px;
+  }
+  .sub {
+    font-size: 12px;
+    color: var(--muted);
+    word-break: break-all;
+  }
+  .status-banner {
+    font-size: 15px;
+    font-weight: 600;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #2b313d;
+    text-align: center;
+  }
+  .status-banner.thinking { color: #fbbf24; }
+  .status-banner.win { color: #4ade80; }
+  .status-banner.lose { color: #f87171; }
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 10px;
+  }
+  .row label {
+    font-size: 13px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  select, button {
+    font-family: inherit;
+    font-size: 13px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: #2c313c;
+    color: var(--text);
+    padding: 7px 10px;
+    cursor: pointer;
+  }
+  select { flex: 1; }
+  button:hover:not(:disabled) { background: #383f4d; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: #b45309; border-color: #d97706; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #d97706; }
+  .btn-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .eval-bar-wrap {
+    margin-top: 6px;
+  }
+  .eval-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    margin-bottom: 5px;
+  }
+  .eval-bar {
+    height: 12px;
+    border-radius: 6px;
+    background: #111827;
+    overflow: hidden;
+    border: 1px solid #3f4654;
+  }
+  .eval-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #dc2626, #ef4444);
+    width: 50%;
+    transition: width 0.25s ease;
+  }
+  .cand-list {
+    margin-top: 10px;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .cand-item {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 8px;
+    background: #1b1e25;
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .moves-box {
+    max-height: 150px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: #cbd5e1;
+    line-height: 1.7;
+    background: #1b1e25;
+    padding: 8px 10px;
+    border-radius: 6px;
+    margin-top: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <div class="board-wrap">
+    <svg id="board" viewBox="0 0 540 600"></svg>
+  </div>
+  <div class="sidebar">
+    <div class="card">
+      <div class="title">中国象棋 · AlphaZero</div>
+      <div class="sub" id="model-info">加载中...</div>
+    </div>
+
+    <div class="card">
+      <div id="status" class="status-banner">准备就绪</div>
+      <div class="row">
+        <label>执子</label>
+        <select id="side-select">
+          <option value="red">我执红（先手）</option>
+          <option value="black">我执黑（后手）</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>AI 模拟</label>
+        <select id="sims-select">
+          <option value="128">128 sims（极快）</option>
+          <option value="256">256 sims（较快）</option>
+          <option value="512" selected>512 sims（推荐）</option>
+          <option value="1024">1024 sims（较强）</option>
+          <option value="2048">2048 sims（强）</option>
+        </select>
+      </div>
+      <div class="btn-grid">
+        <button id="btn-new" class="primary">新对局</button>
+        <button id="btn-undo">悔棋</button>
+        <button id="btn-flip">翻转</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:13px;font-weight:600;">AI 胜率评估（红方视角）</div>
+      <div class="eval-bar-wrap">
+        <div class="eval-labels">
+          <span style="color:#f87171;" id="red-pct">红 50.0%</span>
+          <span style="color:#94a3b8;" id="eval-q">Q = +0.00</span>
+          <span style="color:#9ca3af;" id="black-pct">黑 50.0%</span>
+        </div>
+        <div class="eval-bar"><div class="eval-fill" id="eval-fill"></div></div>
+      </div>
+      <div class="cand-list" id="candidates"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-size:13px;font-weight:600;">走法记录（共 <span id="ply-count">0</span> 步）</div>
+      <div class="moves-box" id="moves-box">暂无走法</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const PIECE_CHARS = {
+  1: "帥", 2: "仕", 3: "相", 4: "傌", 5: "俥", 6: "炮", 7: "兵",
+  8: "將", 9: "士", 10: "象", 11: "馬", 12: "車", 13: "砲", 14: "卒",
+};
+
+const PAD_X = 30, PAD_Y = 30, CELL = 60;
+const svg = document.getElementById("board");
+const statusEl = document.getElementById("status");
+const sideSel = document.getElementById("side-select");
+const simsSel = document.getElementById("sims-select");
+const movesBox = document.getElementById("moves-box");
+const plyCountEl = document.getElementById("ply-count");
+const candEl = document.getElementById("candidates");
+const evalFill = document.getElementById("eval-fill");
+const redPctEl = document.getElementById("red-pct");
+const blackPctEl = document.getElementById("black-pct");
+const evalQEl = document.getElementById("eval-q");
+
+let moves = [];
+let state = null;
+let humanSide = "red";
+let flipped = false;
+let selected = null; // {x, y}
+let busy = false;
+let lastMove = null; // {fx, fy, tx, ty}
+
+function uciToCoords(uci) {
+  const fx = uci.charCodeAt(0) - 97;
+  const fy = 9 - parseInt(uci[1], 10);
+  const tx = uci.charCodeAt(2) - 97;
+  const ty = 9 - parseInt(uci[3], 10);
+  return { fx, fy, tx, ty };
+}
+function coordsToUci(fx, fy, tx, ty) {
+  return String.fromCharCode(97 + fx) + (9 - fy) + String.fromCharCode(97 + tx) + (9 - ty);
+}
+function boardToScreen(x, y) {
+  const sx = flipped ? 8 - x : x;
+  const sy = flipped ? 9 - y : y;
+  return { cx: PAD_X + sx * CELL, cy: PAD_Y + sy * CELL };
+}
+function screenToBoard(px, py) {
+  const sx = Math.round((px - PAD_X) / CELL);
+  const sy = Math.round((py - PAD_Y) / CELL);
+  if (sx < 0 || sx > 8 || sy < 0 || sy > 9) return null;
+  return { x: flipped ? 8 - sx : sx, y: flipped ? 9 - sy : sy };
+}
+function isOwnPiece(piece, side) {
+  return side === "red" ? (piece >= 1 && piece <= 7) : (piece >= 8 && piece <= 14);
+}
+
+function el(tag, attrs = {}, text = null) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== null) node.textContent = text;
+  return node;
+}
+
+function drawBoard() {
+  svg.innerHTML = "";
+  svg.appendChild(el("rect", { x: 0, y: 0, width: 540, height: 600, rx: 6, fill: "#e6c38d" }));
+  svg.appendChild(el("rect", {
+    x: PAD_X - 5, y: PAD_Y - 5, width: 8 * CELL + 10, height: 9 * CELL + 10,
+    fill: "none", stroke: "#5c3d1e", "stroke-width": 2.5
+  }));
+  for (let r = 0; r < 10; r++) {
+    svg.appendChild(el("line", {
+      x1: PAD_X, y1: PAD_Y + r * CELL, x2: PAD_X + 8 * CELL, y2: PAD_Y + r * CELL,
+      stroke: "#5c3d1e", "stroke-width": 1.3
+    }));
+  }
+  for (let c = 0; c < 9; c++) {
+    const x = PAD_X + c * CELL;
+    if (c === 0 || c === 8) {
+      svg.appendChild(el("line", { x1: x, y1: PAD_Y, x2: x, y2: PAD_Y + 9 * CELL, stroke: "#5c3d1e", "stroke-width": 1.3 }));
+    } else {
+      svg.appendChild(el("line", { x1: x, y1: PAD_Y, x2: x, y2: PAD_Y + 4 * CELL, stroke: "#5c3d1e", "stroke-width": 1.3 }));
+      svg.appendChild(el("line", { x1: x, y1: PAD_Y + 5 * CELL, x2: x, y2: PAD_Y + 9 * CELL, stroke: "#5c3d1e", "stroke-width": 1.3 }));
+    }
+  }
+  const drawDiag = (x1, y1, x2, y2) => svg.appendChild(el("line", {
+    x1: PAD_X + x1 * CELL, y1: PAD_Y + y1 * CELL, x2: PAD_X + x2 * CELL, y2: PAD_Y + y2 * CELL,
+    stroke: "#5c3d1e", "stroke-width": 1.3
+  }));
+  drawDiag(3, 0, 5, 2); drawDiag(5, 0, 3, 2);
+  drawDiag(3, 7, 5, 9); drawDiag(5, 7, 3, 9);
+
+  const riverY = PAD_Y + 4.5 * CELL + 9;
+  svg.appendChild(el("text", { x: PAD_X + 2 * CELL, y: riverY, "text-anchor": "middle", fill: "#6b4723", "font-size": 26, "font-family": "KaiTi, STKaiti, serif" }, "楚 河"));
+  svg.appendChild(el("text", { x: PAD_X + 6 * CELL, y: riverY, "text-anchor": "middle", fill: "#6b4723", "font-size": 26, "font-family": "KaiTi, STKaiti, serif" }, "漢 界"));
+
+  if (!state) return;
+
+  if (lastMove) {
+    for (const pt of [{ x: lastMove.fx, y: lastMove.fy }, { x: lastMove.tx, y: lastMove.ty }]) {
+      const { cx, cy } = boardToScreen(pt.x, pt.y);
+      svg.appendChild(el("rect", {
+        x: cx - 26, y: cy - 26, width: 52, height: 52, rx: 8,
+        fill: "rgba(245, 158, 11, 0.28)", stroke: "#d97706", "stroke-width": 2
+      }));
+    }
+  }
+
+  for (let y = 0; y < 10; y++) {
+    for (let x = 0; x < 9; x++) {
+      const piece = state.board[y * 9 + x];
+      if (!piece) continue;
+      const { cx, cy } = boardToScreen(x, y);
+      const isRed = piece <= 7;
+      const isSel = selected && selected.x === x && selected.y === y;
+      svg.appendChild(el("circle", {
+        cx, cy: cy + 2, r: 24, fill: "rgba(0,0,0,0.22)"
+      }));
+      svg.appendChild(el("circle", {
+        cx, cy, r: 24,
+        fill: "#fdf5e6",
+        stroke: isSel ? "#2563eb" : (isRed ? "#b91c1c" : "#1f2937"),
+        "stroke-width": isSel ? 3.5 : 2.2
+      }));
+      svg.appendChild(el("circle", {
+        cx, cy, r: 20, fill: "none",
+        stroke: isRed ? "#dc2626" : "#374151", "stroke-width": 1
+      }));
+      svg.appendChild(el("text", {
+        x: cx, y: cy + 9, "text-anchor": "middle",
+        fill: isRed ? "#b91c1c" : "#111827",
+        "font-size": 25, "font-weight": 700, "font-family": "KaiTi, STKaiti, serif"
+      }, PIECE_CHARS[piece]));
+    }
+  }
+
+  if (selected && state.status === "ongoing" && !busy) {
+    const prefix = String.fromCharCode(97 + selected.x) + (9 - selected.y);
+    for (const uci of state.legal_moves) {
+      if (!uci.startsWith(prefix)) continue;
+      const { tx, ty } = uciToCoords(uci);
+      const { cx, cy } = boardToScreen(tx, ty);
+      const targetPiece = state.board[ty * 9 + tx];
+      if (targetPiece) {
+        svg.appendChild(el("circle", {
+          cx, cy, r: 26, fill: "none", stroke: "#16a34a", "stroke-width": 3.2, "stroke-dasharray": "6 4"
+        }));
+      } else {
+        svg.appendChild(el("circle", { cx, cy, r: 8, fill: "rgba(22, 163, 74, 0.85)" }));
+      }
+    }
+  }
+}
+
+function updateEval(redValue, candidates = [], sideForCand = "red") {
+  const clamped = Math.max(-1, Math.min(1, redValue));
+  const redPct = ((clamped + 1) * 50);
+  const blackPct = 100 - redPct;
+  evalFill.style.width = `${redPct.toFixed(1)}%`;
+  redPctEl.textContent = `红 ${redPct.toFixed(1)}%`;
+  blackPctEl.textContent = `黑 ${blackPct.toFixed(1)}%`;
+  evalQEl.textContent = `Q = ${clamped >= 0 ? "+" : ""}${clamped.toFixed(2)}`;
+  candEl.innerHTML = "";
+  for (const c of candidates.slice(0, 5)) {
+    const div = document.createElement("div");
+    div.className = "cand-item";
+    const qSign = c.q >= 0 ? "+" : "";
+    div.innerHTML = `<span>${c.mv}</span><span>visits: ${c.visits} &nbsp; Q: ${qSign}${c.q.toFixed(2)}</span>`;
+    candEl.appendChild(div);
+  }
+}
+
+function updateMovesLog() {
+  plyCountEl.textContent = moves.length;
+  if (!moves.length) {
+    movesBox.textContent = "暂无走法";
+    return;
+  }
+  const lines = [];
+  for (let i = 0; i < moves.length; i += 2) {
+    const turn = Math.floor(i / 2) + 1;
+    const m1 = moves[i];
+    const m2 = moves[i + 1] || "";
+    lines.push(`${String(turn).padStart(2, " ")}. ${m1}  ${m2}`);
+  }
+  movesBox.textContent = lines.join("\n");
+  movesBox.scrollTop = movesBox.scrollHeight;
+}
+
+function setStatus(text, cls = "") {
+  statusEl.textContent = text;
+  statusEl.className = "status-banner " + cls;
+}
+
+function updateButtons() {
+  document.getElementById("btn-new").disabled = busy;
+  document.getElementById("btn-undo").disabled = busy || moves.length === 0;
+  sideSel.disabled = busy;
+}
+
+async function api(path, body = null) {
+  const res = await fetch(path, body ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  } : {});
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "请求失败");
+  return data;
+}
+
+async function syncState() {
+  state = await api("/api/state", { moves });
+  lastMove = moves.length ? uciToCoords(moves[moves.length - 1]) : null;
+  updateMovesLog();
+  drawBoard();
+  if (state.status !== "ongoing") {
+    if (state.status === "draw") {
+      setStatus(`和棋（${state.reason}）`);
+    } else {
+      const winner = state.status === "red_win" ? "red" : "black";
+      const won = winner === humanSide;
+      setStatus(`${winner === "red" ? "红方" : "黑方"}胜（${state.reason}）`, won ? "win" : "lose");
+    }
+    return false;
+  }
+  if (state.side_to_move === humanSide) {
+    setStatus(`轮到你走（${humanSide === "red" ? "红方" : "黑方"}）`);
+    return false;
+  }
+  return true;
+}
+
+async function runAiTurn() {
+  busy = true;
+  selected = null;
+  updateButtons();
+  drawBoard();
+  const sims = parseInt(simsSel.value, 10);
+  setStatus(`AI 思考中（${sims} sims）...`, "thinking");
+  try {
+    const res = await api("/api/ai_move", { moves, simulations: sims });
+    const aiSide = state.side_to_move;
+    const redVal = aiSide === "red" ? res.value : -res.value;
+    updateEval(redVal, res.candidates || [], aiSide);
+    moves.push(res.best_move);
+    await syncState();
+  } catch (err) {
+    setStatus("AI 出错：" + err.message, "lose");
+  } finally {
+    busy = false;
+    updateButtons();
+    drawBoard();
+  }
+}
+
+svg.addEventListener("click", async (ev) => {
+  if (busy || !state || state.status !== "ongoing" || state.side_to_move !== humanSide) return;
+  const rect = svg.getBoundingClientRect();
+  const px = (ev.clientX - rect.left) * (540 / rect.width);
+  const py = (ev.clientY - rect.top) * (600 / rect.height);
+  const pos = screenToBoard(px, py);
+  if (!pos) return;
+  const piece = state.board[pos.y * 9 + pos.x];
+
+  if (selected) {
+    const uci = coordsToUci(selected.x, selected.y, pos.x, pos.y);
+    if (state.legal_moves.includes(uci)) {
+      selected = null;
+      moves.push(uci);
+      const aiTurn = await syncState();
+      updateButtons();
+      if (aiTurn) await runAiTurn();
+      return;
+    }
+  }
+  if (isOwnPiece(piece, humanSide)) {
+    selected = (selected && selected.x === pos.x && selected.y === pos.y) ? null : pos;
+  } else {
+    selected = null;
+  }
+  drawBoard();
+});
+
+async function startNewGame() {
+  humanSide = sideSel.value;
+  flipped = humanSide === "black";
+  moves = [];
+  selected = null;
+  lastMove = null;
+  updateEval(0, []);
+  const aiTurn = await syncState();
+  updateButtons();
+  if (aiTurn) await runAiTurn();
+}
+
+document.getElementById("btn-new").addEventListener("click", startNewGame);
+sideSel.addEventListener("change", startNewGame);
+document.getElementById("btn-flip").addEventListener("click", () => {
+  flipped = !flipped;
+  drawBoard();
+});
+document.getElementById("btn-undo").addEventListener("click", async () => {
+  if (busy || !moves.length) return;
+  selected = null;
+  if (state.side_to_move === humanSide && moves.length >= 2) {
+    moves.pop(); moves.pop();
+  } else {
+    moves.pop();
+  }
+  await syncState();
+  updateButtons();
+});
+
+(async () => {
+  const info = await api("/api/info");
+  document.getElementById("model-info").textContent = `${info.model} · ${info.device}`;
+  await startNewGame();
+})();
+</script>
+</body>
+</html>

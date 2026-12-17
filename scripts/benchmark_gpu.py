@@ -1,11 +1,14 @@
-"""Run from the repository root with PYTHONPATH=src. Never writes training checkpoints."""
+"""Run from the repository root with PYTHONPATH=train. Never writes training checkpoints."""
 import argparse
 import json
 import statistics
+import sys
 import time
 from pathlib import Path
 
 import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "train"))
 from train_data import TrainData, ReplayConfig
 
 import config as cfg
@@ -57,7 +60,7 @@ def main():
                 continue
             losses = train_step(model, optimizer, batch, device, dtype)
             steps += 1
-            if search and (steps == 1 or steps % cfg.MODEL_PUBLISH_INTERVAL == 0):
+            if search and (steps == 1 or steps % cfg.MODEL_SYNC_INTERVAL == 0):
                 predictor.update(model)
         torch.cuda.synchronize()
         dt = time.perf_counter() - start
@@ -94,7 +97,8 @@ def main():
 
     # Use fewer simulations to finish games in a short test. No supervised samples here.
     config.num_parallel_games = 128
-    config.player.num_simulations = 8
+    config.player.num_simulations = config.player.fast_simulations = 8
+    config.player.full_search_prob = 1.0
     config.train_sample_batch_size = 256
     params = ReplayConfig(50000, 256, 256, 2, .5, cfg.MAX_SAMPLES)
     report(games=128, simulations=8, frame=256, warmup=256)

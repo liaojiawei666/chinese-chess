@@ -1,8 +1,6 @@
 """Benchmark replay through optimizer, including self-play for reinforcement."""
 import argparse
 import json
-from itertools import islice
-from tempfile import NamedTemporaryFile
 import time
 from pathlib import Path
 
@@ -11,7 +9,6 @@ import torch
 from benchmark_network import PolicyValueNet, cfg, positive
 from train_data import ReplayConfig, TrainData
 from inference import Predictor
-from split_supervised import samples, write_frame
 from train import learning_rate, train_step
 
 
@@ -53,29 +50,7 @@ def make_data(args, config=None, predict=None):
               cfg.REUSE_RATIO, cfg.MIRROR_PROBABILITY, args.total_samples or (2**63 - 1))
     if args.mode == "reinforcement":
         return TrainData(replay=params, selfplay=config, predict=predict)
-    first = next(samples(args.data), None)
-    if first is None:
-        raise ValueError("empty supervised file")
-    if first[cfg.SQUARES] != 0:
-        return TrainData(replay=params, supervised=args.data)
-
-    # Legacy files start with red encoded as 0. Rust opens its own file
-    # descriptor, so the temporary name can be unlinked after construction.
-    print("Preparing legacy supervised data (red 0 -> -1) before timing", flush=True)
-    with NamedTemporaryFile() as out:
-        rows = []
-        for sample in islice(samples(args.data), args.total_samples):
-            row = bytearray(sample)
-            if row[cfg.SQUARES] == 0:
-                row[cfg.SQUARES] = 255
-            rows.append(row)
-            if len(rows) == 1024:
-                write_frame(out, rows)
-                rows.clear()
-        if rows:
-            write_frame(out, rows)
-        out.flush()
-        return TrainData(replay=params, supervised=Path(out.name))
+    return TrainData(replay=params, supervised=args.data)
 
 
 def main():
@@ -83,14 +58,14 @@ def main():
     options = cfg.RunConfig(blocks=args.blocks, channels=args.channels,
                             train_batch_size=args.train_batch_size, max_samples=args.total_samples or cfg.MAX_SAMPLES,
                             parallel_games=args.parallel_games, infer_batch_size=args.infer_batch_size,
-                            simulations=args.simulations)
-    options.apply()
+                            simulations=args.simulations, fast_simulations=args.simulations,
+                            full_search_prob=1.0)
     config = options.selfplay()
     config.train_sample_batch_size = args.frame_size
     device = torch.device("cuda")
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
     torch.manual_seed(42)
-    model = PolicyValueNet()
+    model = PolicyValueNet(blocks=options.blocks, channels=options.channels)
     if args.weights:
         model.load_state_dict(torch.load(args.weights, map_location="cpu", weights_only=True))
     model.to(device, memory_format=torch.channels_last).train()
@@ -121,10 +96,10 @@ def main():
             if batch is None:
                 continue
             for group in optimizer.param_groups:
-                group["lr"] = learning_rate(data.received_samples)
+                group["lr"] = learning_rate(data.received_samples, options.max_samples)
             losses = train_step(model, optimizer, batch, device, dtype)
             steps += 1
-            if data.needs_selfplay and steps % cfg.MODEL_PUBLISH_INTERVAL == 0:
+            if data.needs_selfplay and steps % cfg.MODEL_SYNC_INTERVAL == 0:
                 predictor.update(model)
         torch.cuda.synchronize()
         seconds = time.perf_counter() - start

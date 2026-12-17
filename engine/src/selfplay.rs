@@ -1,37 +1,68 @@
 use bytes::BufMut;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::rule::{ChessGame, Move};
 
-use crate::inference::{Evaluator, Position};
-use crate::player::{MctsPlayer, MctsPlayerConfig, Player, compute_terminal_value};
+use crate::inference::{EncodedPosition, Evaluator};
+use crate::player::{MctsPlayer, MctsPlayerConfig, compute_terminal_value};
+use crate::stats::SelfplayStats;
 
 pub struct TrainingSample {
     /// 落子前的棋局、最近走法和全部合法动作，格式与推理请求一致。
-    pub input: Position,
+    pub input: EncodedPosition,
     /// 由选招权重归一化得到的 `(动作编号, 目标概率)`。
     pub policy: Vec<(u16, f32)>,
     /// 从样本行棋方视角记录的终局结果，胜为 `1`、负为 `-1`、和为 `0`。
     pub value: f32,
 }
 
-/// 将选招权重归一化为训练策略。
-fn policy_target(visits: &[(Move, u32)]) -> Vec<(u16, f32)> {
-    let total: f32 = visits.iter().map(|&(_, count)| count as f32).sum();
-    if total == 0.0 {
-        return visits
+const PRUNE_MIN_VISITS: u32 = 2;
+const PRUNE_Q_DIFF: f32 = 0.15;
+const PRUNE_VISIT_RATIO: f32 = 0.05;
+
+/// 对候选边做轻度 Q 剪枝后按访问次数归一化为训练策略。
+fn policy_target(edges: &[(Move, u32, f32)]) -> Vec<(u16, f32)> {
+    let total: u32 = edges.iter().map(|&(_, count, _)| count).sum();
+    if total == 0 {
+        return edges
             .iter()
-            .map(|(mv, _)| (mv.action(), 1.0 / visits.len() as f32))
+            .map(|&(mv, _, _)| (mv.action(), 1.0 / edges.len() as f32))
             .collect();
     }
-    visits
+    let &(best_mv, _, best_q) = edges
         .iter()
-        .filter(|&&(_, count)| count > 0)
-        .map(|&(mv, count)| (mv.action(), count as f32 / total))
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+        .expect("policy target needs at least one edge");
+    if edges.len() == 1 {
+        return vec![(best_mv.action(), 1.0)];
+    }
+
+    let total_f = total as f32;
+    let kept: Vec<(Move, u32)> = edges
+        .iter()
+        .filter(|&&(mv, count, q)| {
+            if mv == best_mv {
+                return count > 0;
+            }
+            if count < PRUNE_MIN_VISITS {
+                return false;
+            }
+            let low_ratio = (count as f32) / total_f < PRUNE_VISIT_RATIO;
+            let much_worse = (best_q - q) > PRUNE_Q_DIFF;
+            !(low_ratio && much_worse)
+        })
+        .map(|&(mv, count, _)| (mv, count))
+        .collect();
+
+    let kept_total: f32 = kept.iter().map(|&(_, count)| count as f32).sum();
+    if kept_total == 0.0 {
+        return vec![(best_mv.action(), 1.0)];
+    }
+    kept.into_iter()
+        .map(|(mv, count)| (mv.action(), count as f32 / kept_total))
         .collect()
 }
 
@@ -39,12 +70,12 @@ fn policy_target(visits: &[(Move, u32)]) -> Vec<(u16, f32)> {
 pub async fn play_one_game(
     player: &mut MctsPlayer<impl Evaluator>,
 ) -> anyhow::Result<Vec<TrainingSample>> {
-    play_counted_game(player, &AtomicU64::new(0)).await
+    play_counted_game(player, None).await
 }
 
 async fn play_counted_game(
     player: &mut MctsPlayer<impl Evaluator>,
-    moves: &AtomicU64,
+    stats: Option<&SelfplayStats>,
 ) -> anyhow::Result<Vec<TrainingSample>> {
     player.new_game();
     let mut game = ChessGame::start_pos();
@@ -52,20 +83,27 @@ async fn play_counted_game(
 
     while !game.status().is_terminal() {
         let mv = player.select_move(&mut game).await?;
-        let legal_moves = game.legal_moves();
-        samples.push(TrainingSample {
-            input: Position::from_game(&game, &legal_moves),
-            policy: policy_target(player.policy_weights()),
-            value: 0.0, // 终局后按样本行棋方回填。
-        });
+        if player.last_search_full() {
+            let legal_moves = game.legal_moves();
+            samples.push(TrainingSample {
+                input: EncodedPosition::from_game(&game, &legal_moves),
+                policy: policy_target(player.policy_edges()),
+                value: 0.0, // 终局后按样本行棋方回填。
+            });
+        }
 
-        game.apply_move_with_options(mv, false, true)
+        game.apply_legal_move(mv)
             .expect("self-play move must be legal");
-        moves.fetch_add(1, Ordering::Relaxed);
+        if let Some(s) = stats {
+            s.record_move();
+        }
         player.apply_move(mv);
     }
 
     let status = game.status();
+    if let Some(s) = stats {
+        s.record_game(game.moves().count(), status);
+    }
     for sample in &mut samples {
         sample.value = compute_terminal_value(status, sample.input.side_to_move);
     }
@@ -78,12 +116,12 @@ pub async fn selfplay_worker(
     evaluator: impl Evaluator,
     game_samples_tx: mpsc::Sender<Vec<TrainingSample>>,
     config: MctsPlayerConfig,
-    moves: Arc<AtomicU64>,
+    stats: Arc<SelfplayStats>,
 ) -> anyhow::Result<()> {
     let mut player = MctsPlayer::new(evaluator, config);
     let mut games_played = 0u32;
     loop {
-        let samples = play_counted_game(&mut player, &moves).await?;
+        let samples = play_counted_game(&mut player, Some(&stats)).await?;
         games_played += 1;
         debug!(
             "worker {worker_id}: game #{games_played} done, {n} samples",
@@ -92,41 +130,6 @@ pub async fn selfplay_worker(
 
         if game_samples_tx.send(samples).await.is_err() {
             return Ok(());
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct SelfplayStats {
-    games: usize,
-    moves: usize,
-    red_wins: usize,
-    black_wins: usize,
-    draws: usize,
-}
-
-impl SelfplayStats {
-    pub(crate) fn record(&mut self, moves: usize, red_value: f32) {
-        self.games += 1;
-        self.moves += moves;
-        if red_value > 0.0 {
-            self.red_wins += 1;
-        } else if red_value < 0.0 {
-            self.black_wins += 1;
-        } else {
-            self.draws += 1;
-        }
-
-        if self.games == 100 {
-            tracing::info!(
-                "selfplay games={} avg_moves={:.1} red_win_rate={}% black_win_rate={}% draw_rate={}%",
-                self.games,
-                self.moves as f64 / self.games as f64,
-                self.red_wins,
-                self.black_wins,
-                self.draws
-            );
-            *self = Self::default();
         }
     }
 }
@@ -157,12 +160,7 @@ pub(crate) async fn pack_and_send_sample_batches(
 ) -> io::Result<()> {
     let mut batch = Vec::new();
     let mut sample_count = 0;
-    let mut stats = SelfplayStats::default();
     while let Some(game_samples) = game_samples_rx.recv().await {
-        // 标准开局红方先走，第一条样本的终局标签即红方结果。
-        if let Some(first) = game_samples.first() {
-            stats.record(game_samples.len(), first.value);
-        }
         for sample in game_samples {
             sample.pack_into(&mut batch)?;
             sample_count += 1;
@@ -188,27 +186,13 @@ pub(crate) async fn pack_and_send_sample_batches(
 mod tests {
     use super::*;
     use crate::sample::TrainingBatch;
-    use crate::{position::Position, rule::Color};
-
-    #[test]
-    fn stats_count_finished_games_and_reset_after_report() {
-        let mut stats = SelfplayStats::default();
-        stats.record(30, 1.0);
-        stats.record(41, -1.0);
-        stats.record(50, 0.0);
-        assert_eq!((stats.games, stats.moves), (3, 121));
-        assert_eq!((stats.red_wins, stats.black_wins, stats.draws), (1, 1, 1));
-        for _ in 3..100 {
-            stats.record(30, 1.0);
-        }
-        assert_eq!((stats.games, stats.moves, stats.red_wins), (0, 0, 0));
-    }
+    use crate::{position::EncodedPosition, rule::Color};
 
     #[test]
     fn sample_size_includes_header_and_skips_to_next_sample() {
         let mut batch = Vec::new();
         for policy in [vec![(9, 1.0)], vec![(9, 0.25), (18, 0.75)]] {
-            let input = Position {
+            let input = EncodedPosition {
                 piece_index_board: Default::default(),
                 side_to_move: Color::Red,
                 no_capture_plies: 0,
@@ -238,5 +222,27 @@ mod tests {
         assert_eq!(unpacked.policy[0][18], 0.);
         assert_eq!(unpacked.policy[1][18], 0.75);
         assert!(TrainingBatch::unpack(&[batch[2..128].to_vec()], &[false]).is_err());
+    }
+
+    #[test]
+    fn policy_target_prunes_single_visit_and_low_q_noise_edges() {
+        let moves = ChessGame::start_pos().legal_moves();
+        let (a, b, c, d, e) = (moves[0], moves[1], moves[2], moves[3], moves[4]);
+        // total = 450 + 120 + 15 + 12 + 1 = 598
+        // d: ratio = 12/598 ≈ 2.0% < 5%, Q diff = 0.20 - (-0.15) = 0.35 > 0.15 -> pruned
+        // e: visits = 1 < 2 -> pruned
+        // c: ratio = 15/598 ≈ 2.5% < 5%, Q diff = 0.08 <= 0.15 -> kept
+        let policy = policy_target(&[
+            (a, 450, 0.20),
+            (b, 120, 0.16),
+            (c, 15, 0.12),
+            (d, 12, -0.15),
+            (e, 1, 0.25),
+        ]);
+        let actions: Vec<u16> = policy.iter().map(|&(act, _)| act).collect();
+        assert_eq!(actions, vec![a.action(), b.action(), c.action()]);
+        let sum: f32 = policy.iter().map(|&(_, p)| p).sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+        assert!((policy[0].1 - 450.0 / 585.0).abs() < 1e-6);
     }
 }

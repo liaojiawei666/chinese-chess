@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{de::DeserializeOwned, Deserialize};
 
-use crate::rule::{ChessGame, Color, GameStatus, Move, MoveError, Position};
+use crate::rule::{ChessGame, Color, GameStatus, Move, MoveError, Square};
 
 #[derive(Deserialize)]
 struct LegalMovesCase {
@@ -35,7 +35,7 @@ fn parse_move(notation: &str) -> Move {
     let [from_file, from_rank, to_file, to_rank] = *notation.as_bytes() else {
         panic!("invalid move notation: {notation}");
     };
-    let square = |file: u8, rank: u8| Position::new((file - b'a') as i8, (b'9' - rank) as i8);
+    let square = |file: u8, rank: u8| Square::new((file - b'a') as i8, (b'9' - rank) as i8);
     Move::new(square(from_file, from_rank), square(to_file, to_rank))
 }
 
@@ -106,9 +106,9 @@ fn adjudication() {
 
 #[test]
 fn endgames() {
-    for case in read_cases::<GameCase>("../data/endgame/endgames.wins.json")
+    for case in read_cases::<GameCase>("../assets/endgame/endgames.wins.json")
         .into_iter()
-        .chain(read_cases::<GameCase>("../data/endgame/endgames.fail.json"))
+        .chain(read_cases::<GameCase>("../assets/endgame/endgames.fail.json"))
     {
         replay(&case);
     }
@@ -121,9 +121,13 @@ fn search_path_preserves_adjudication_and_undo() {
         let initial = game.clone();
         let expected = replay(&case);
         for (index, notation) in case.moves.iter().enumerate() {
-            let is_leaf = index + 1 == case.moves.len();
-            game.apply_move_with_options(parse_move(notation), false, is_leaf)
-                .expect(&case.title);
+            let mv = parse_move(notation);
+            let result = if index + 1 == case.moves.len() {
+                game.apply_legal_move(mv)
+            } else {
+                game.apply_legal_move_without_judge(mv)
+            };
+            result.expect(&case.title);
         }
         assert_eq!(game.status(), expected, "{}", case.title);
         for _ in &case.moves {
@@ -177,7 +181,72 @@ fn fen_rejects_piece_beyond_row_width() {
 }
 
 #[test]
-fn immediate_win_check_restores_game() {
+fn fen_rejects_too_many_pieces_for_one_side() {
+    assert!(ChessGame::from_fen("4k4/9/9/9/9/9/9/PPPPPPPPP/PPPPPPPPP/4K4 w - - 0 1").is_err());
+}
+
+#[test]
+fn fen_validates_king_counts() {
+    for invalid_fen in [
+        "9/9/9/9/9/9/9/9/9/4K4 w",
+        "4k4/9/9/9/9/9/9/9/9/9 w",
+        "3kk4/9/9/9/9/9/9/9/9/4K4 w",
+        "4k4/9/9/9/9/9/9/9/9/3KK4 w",
+    ] {
+        assert!(
+            ChessGame::from_fen(invalid_fen).is_err(),
+            "expected invalid king count for {invalid_fen}"
+        );
+    }
+}
+
+#[test]
+fn fen_validates_side_to_move() {
+    let red_w = ChessGame::from_fen("4k4/9/9/9/4P4/9/9/9/9/4K4 w").unwrap();
+    assert_eq!(red_w.board().side_to_move(), Color::Red);
+
+    let red_r = ChessGame::from_fen("4k4/9/9/9/4P4/9/9/9/9/4K4 r").unwrap();
+    assert_eq!(red_r.board().side_to_move(), Color::Red);
+
+    let black = ChessGame::from_fen("4k4/9/9/9/4P4/9/9/9/9/4K4 b").unwrap();
+    assert_eq!(black.board().side_to_move(), Color::Black);
+
+    for invalid_side in ["x", "W", "B", "red"] {
+        let fen = format!("4k4/9/9/9/4P4/9/9/9/9/4K4 {invalid_side}");
+        assert!(
+            ChessGame::from_fen(&fen).is_err(),
+            "expected invalid side to move for {fen}"
+        );
+    }
+}
+
+#[test]
+fn game_status_accessors_match_variants() {
+    use crate::rule::GameStatusReason;
+
+    let ongoing = GameStatus::Ongoing;
+    assert!(!ongoing.is_terminal());
+    assert_eq!(ongoing.winner(), None);
+    assert_eq!(ongoing.reason(), None);
+
+    let win = GameStatus::Win {
+        winner: Color::Red,
+        reason: GameStatusReason::Checkmate,
+    };
+    assert!(win.is_terminal());
+    assert_eq!(win.winner(), Some(Color::Red));
+    assert_eq!(win.reason(), Some(GameStatusReason::Checkmate));
+
+    let draw = GameStatus::Draw {
+        reason: GameStatusReason::InsufficientMaterial,
+    };
+    assert!(draw.is_terminal());
+    assert_eq!(draw.winner(), None);
+    assert_eq!(draw.reason(), Some(GameStatusReason::InsufficientMaterial));
+}
+
+#[test]
+fn immediate_mate_check_restores_game() {
     for (mut game, expected) in [
         (ChessGame::start_pos(), false),
         (
@@ -188,7 +257,7 @@ fn immediate_win_check_restores_game() {
         let mut moves = game.legal_moves();
         let status = game.status();
         let side = game.board().side_to_move();
-        let winning_move = game.find_immediate_win(&moves);
+        let winning_move = game.find_immediate_mate(&moves);
         assert_eq!(winning_move.is_some(), expected);
         assert_eq!(game.status(), status);
         assert_eq!(game.moves().count(), 0);
@@ -204,7 +273,6 @@ fn immediate_win_check_restores_game() {
 
 #[test]
 fn move_display_uses_uci_coordinates() {
-    let mv = Move::new(Position::new(0, 0), Position::new(8, 9));
+    let mv = Move::new(Square::new(0, 0), Square::new(8, 9));
     assert_eq!(mv.to_string(), "a9i0");
-    assert_eq!(mv.opposite().to_string(), "i0a9");
 }

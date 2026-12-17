@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use crate::constants::{PIECE_TYPE_COUNT, SQUARE_COUNT};
 
-use super::{board::Position, piece::Piece};
+use super::{board::Square, piece::Piece};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ZobristTable {
@@ -32,7 +32,7 @@ impl ZobristTable {
         ZOBRIST_TABLE.get_or_init(|| ZobristTable::new())
     }
 
-    pub(super) fn get_piece_hash(&self, piece: Piece, pos: Position) -> u64 {
+    pub(super) fn get_piece_hash(&self, piece: Piece, pos: Square) -> u64 {
         self.pieces[pos.to_index() as usize][piece.to_index() as usize - 1]
     }
     pub(super) fn get_side_to_move_hash(&self) -> u64 {

@@ -1,14 +1,5 @@
-use crate::player::{MctsPlayerConfig, PikafishPlayerConfig};
+use crate::player::MctsPlayerConfig;
 use serde::Deserialize;
-
-#[derive(Deserialize)]
-pub struct Config {
-    pub num_parallel_games: usize,
-    pub player: MctsPlayerConfig,
-    pub inference: InferenceConfig,
-    #[serde(flatten)]
-    pub mode: Mode,
-}
 
 #[derive(Deserialize)]
 pub struct InferenceConfig {
@@ -17,31 +8,10 @@ pub struct InferenceConfig {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum Mode {
-    Selfplay {
-        game_queue_capacity: usize,
-        train_sample_batch_size: usize,
-    },
-    Arena {
-        endgames: Vec<Endgame>,
-    },
-    Evaluate {
-        pikafish: PikafishPlayerConfig,
-        endgames: Vec<Endgame>,
-    },
-}
-
-#[derive(Deserialize)]
-pub struct Endgame {
-    pub fen: String,
-    pub winner: WinningSide,
-    pub max_moves: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WinningSide {
-    Red,
-    Black,
+pub struct SelfplayConfig {
+    pub num_parallel_games: usize,
+    pub game_queue_capacity: usize,
+    pub train_sample_batch_size: usize,
+    pub player: MctsPlayerConfig,
+    pub inference: InferenceConfig,
 }

@@ -3,7 +3,7 @@ use rand_distr::{Distribution, Gamma};
 
 use crate::rule::{ChessGame, Color, GameStatus, Move};
 
-use crate::inference::{Evaluator, Position};
+use crate::inference::{Evaluator, EncodedPosition};
 
 pub struct RootNoise<'a> {
     /// 根节点狄利克雷噪声的浓度参数。
@@ -49,13 +49,14 @@ pub enum SearchResult {
 pub struct EdgeStats {
     pub mv: Move,
     pub visits: u32,
+    pub q: f32,
     /// 根节点行棋方视角。
     pub outcome: Option<Outcome>,
 }
 
 enum Leaf {
     Proven(Proof),
-    Pending(Vec<Move>, Position),
+    Pending(Vec<Move>, EncodedPosition),
 }
 
 impl Leaf {
@@ -69,14 +70,14 @@ impl Leaf {
         }
 
         let moves = game.legal_moves();
-        if let Some(mv) = game.find_immediate_win(&moves) {
+        if let Some(mv) = game.find_immediate_mate(&moves) {
             return Self::Proven(Proof {
                 outcome: Outcome::Win,
                 best_move: Some(mv),
             });
         }
 
-        let position = Position::from_game(game, &moves);
+        let position = EncodedPosition::from_game(game, &moves);
         Self::Pending(moves, position)
     }
 
@@ -244,6 +245,7 @@ impl Mcts {
                 .map(|e| EdgeStats {
                     mv: e.mv,
                     visits: e.visit_count,
+                    q: e.q(),
                     outcome: e.outcome(),
                 })
                 .collect(),
@@ -263,8 +265,12 @@ impl Mcts {
         let slot = loop {
             let index = select_edge(&cur.edges, c_puct, noise.take());
             let edge = &mut cur.edges[index];
-            game.apply_move_with_options(edge.mv, false, edge.child.is_none())
-                .expect("legal MCTS edge");
+            let result = if edge.child.is_none() {
+                game.apply_legal_move(edge.mv)
+            } else {
+                game.apply_legal_move_without_judge(edge.mv)
+            };
+            result.expect("legal MCTS edge");
             path.push(index);
             if edge.child.is_none() {
                 break &mut edge.child;
@@ -335,10 +341,11 @@ pub(crate) fn compute_terminal_value(status: GameStatus, side_to_move: Color) ->
 }
 
 fn terminal_outcome(status: GameStatus, side_to_move: Color) -> Outcome {
-    match status.winner() {
-        Some(winner) if winner == side_to_move => Outcome::Win,
-        Some(_) => Outcome::Loss,
-        None => Outcome::Draw,
+    match status {
+        GameStatus::Win { winner, .. } if winner == side_to_move => Outcome::Win,
+        GameStatus::Win { .. } => Outcome::Loss,
+        GameStatus::Draw { .. } => Outcome::Draw,
+        GameStatus::Ongoing => unreachable!("terminal_outcome called on ongoing game"),
     }
 }
 
@@ -386,7 +393,7 @@ mod solver_tests {
     async fn mate_is_proven_without_simulation_or_evaluation() {
         struct NoEvaluation;
         impl Evaluator for NoEvaluation {
-            async fn evaluate(&self, _: Position) -> anyhow::Result<crate::inference::Evaluation> {
+            async fn evaluate(&self, _: EncodedPosition) -> anyhow::Result<crate::inference::Evaluation> {
                 panic!("mate should skip evaluation")
             }
         }

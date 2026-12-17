@@ -1,5 +1,6 @@
-use super::board::{in_board, Board, Move, Position};
-use super::piece::{pseudo_attackers_of, pseudo_moves_for_piece, Color, Piece};
+use super::board::{Board, Move, Square, in_board};
+use super::movegen::{has_pseudo_attacker, pseudo_attackers_of, pseudo_moves_for_piece};
+use super::piece::{Color, Piece};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveValidationReason {
@@ -30,11 +31,11 @@ impl MoveValidationReason {
 /// 返回 (棋子, 棋子位置) 列表。合法性指吃子后不会让攻击方自己的将帅被将。
 pub(super) fn attackers_of(
     board: &mut Board,
-    target_pos: Position,
+    target_pos: Square,
     attacker_color: Color,
-) -> Vec<(Piece, Position)> {
+) -> Vec<(Piece, Square)> {
     // 后续逐着试走需要可变借用棋盘，先收集候选攻击者。
-    let mut candidates: Vec<_> = pseudo_attackers_of(board, target_pos, attacker_color).collect();
+    let mut candidates = pseudo_attackers_of(board, target_pos, attacker_color);
     candidates.retain(|&(_, pos)| {
         check_after_move(board, Move::new(pos, target_pos), attacker_color).is_ok()
     });
@@ -74,7 +75,7 @@ pub(super) fn has_legal_move(board: &mut Board, side: Color) -> bool {
 
 pub(super) fn legal_moves(board: &mut Board, side: Color) -> Vec<Move> {
     let pieces = board.pieces_of(side);
-    let mut moves = Vec::new();
+    let mut moves = Vec::with_capacity(64);
     for (piece, pos) in pieces {
         moves.extend(legal_moves_from(board, pos, piece));
     }
@@ -83,7 +84,7 @@ pub(super) fn legal_moves(board: &mut Board, side: Color) -> Vec<Move> {
 
 fn legal_moves_from(
     board: &mut Board,
-    pos: Position,
+    pos: Square,
     piece: Piece,
 ) -> impl Iterator<Item = Move> + '_ {
     pseudo_moves_for_piece(board, pos, piece)
@@ -110,7 +111,7 @@ fn king_safety(board: &Board, color: Color) -> Result<(), MoveValidationReason> 
     if board.count_pieces_between(king_pos, enemy_king_pos) == Some(0) {
         return Err(MoveValidationReason::KingsFace);
     }
-    if pseudo_attackers_of(board, king_pos, enemy).next().is_some() {
+    if has_pseudo_attacker(board, king_pos, enemy) {
         return Err(MoveValidationReason::LeavesKingInCheck);
     }
     Ok(())

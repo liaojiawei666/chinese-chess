@@ -16,7 +16,7 @@ pub struct RecentMove {
     pub captured_piece_index: u8,
 }
 
-pub struct Position {
+pub struct EncodedPosition {
     /// 当前棋盘的棋子索引，按 `[y][x]` 排列，黑方底线为 `y = 0`，空格为零。
     pub piece_index_board: PieceIndexBoard,
     /// 当前局面下一着的行棋方。
@@ -32,7 +32,7 @@ pub struct Position {
     pub legal_moves: Vec<u16>,
 }
 
-impl Position {
+impl EncodedPosition {
     fn side_code(&self) -> i8 {
         match self.side_to_move {
             Color::Red => -1,
@@ -187,12 +187,16 @@ pub fn replay_positions(cases: &[Puzzle], mode: ReplayMode) -> anyhow::Result<Ve
                     anyhow::anyhow!("{} 第 {} 步不合法: {}", case.fen, index + 1, answer)
                 })?;
             if supervised || game.board().side_to_move() == Color::Red {
-                let request = Position::from_game(&game, &legal);
+                let request = EncodedPosition::from_game(&game, &legal);
                 request.pack_into(&mut output);
             }
             // 走法已从合法列表匹配。实战棋谱可能在引擎判和后继续变招。
-            game.apply_move_with_options(mv, false, !supervised)
-                .map_err(|e| anyhow::anyhow!("{} 第 {} 步: {:?}", case.fen, index + 1, e))?;
+            let result = if supervised {
+                game.apply_legal_move_without_judge(mv)
+            } else {
+                game.apply_legal_move(mv)
+            };
+            result.map_err(|e| anyhow::anyhow!("{} 第 {} 步: {:?}", case.fen, index + 1, e))?;
         }
     }
     Ok(output)

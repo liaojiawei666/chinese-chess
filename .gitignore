@@ -10,21 +10,8 @@ __pycache__/
 # 运行日志（just selfplay / train 等）
 /log/
 
-# Runtime artifacts (samples spool, exported models, generated run-config)
-# 用 /data/* 忽略内容（而非 /data/ 忽略目录本身），以便给个别契约文件单独放行
-/data/*
-# 冻结的 arena 开局是可复现契约（需入库、跨机一致），单独放行；report/table 仍当产物忽略
-!/data/arena/
-/data/arena/*
-!/data/arena/openings.json
-!/data/endgame/
-/data/endgame/*
-!/data/endgame/endgames.wins.json
-!/data/endgame/endgames.fail.json
-!/data/endgame/endgames.eval512.json
-
-# 导出的模型权重（本地 `export_initial_model.py` / train 生成，勿入库）
-/data/models/
+# 运行时数据与训练/评测产物（不入库）
+/data/
 *.pt
 
 # Rust build output
@@ -45,6 +32,3 @@ flamegraph.svg
 local
 
 config.local.json
-
-!/data/arena/fixed.json
-!/data/arena/queue.json

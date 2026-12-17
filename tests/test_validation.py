@@ -1,60 +1,78 @@
 import math
+from pathlib import Path
 import struct
 
+from chess_engine import unpack_samples
 import pytest
 import torch
 
 import config as cfg
-from position import STATE
-from split_supervised import games, mirror, samples, write_frame
-from validate import validate
+from network import PolicyValueNet
+from sample_data import STATE, write_frame
+from validate import iter_samples, load_model, validate
+
+
+@pytest.fixture
+def split_mod(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import split_supervised
+    return split_supervised
 
 
 def sample(value=1, ply=0):
     history = [0] * (2 * (cfg.HISTORY - 1))
     data = STATE.pack(bytes(90), -1, 0, ply, *history)
-    return data + struct.pack("<HHHHff", 2, 1, 2, 2, 1., value)
+    return data + struct.pack("<HHHHff", 2, 1, 2, 2, 1.0, value)
 
 
-@pytest.mark.parametrize("red", [0, 255])
-def test_validation_loss(tmp_path, red):
+def test_validation_loss_and_load_model(tmp_path):
     class Model:
         def __call__(self, features):
             policy = torch.zeros(len(features), cfg.ACTION_SIZE)
             policy[:, 5] = 1e4  # 非法走法不参与归一化
             policy[:, 2] = math.log(3)
-            wdl = torch.tensor([[math.log(2), 0., 0.]]).expand(len(features), -1)
+            wdl = torch.tensor([[math.log(2), 0.0, 0.0]]).expand(len(features), -1)
             return policy, wdl
 
     path = tmp_path / "validation.bin"
     with path.open("wb") as out:
-        first = bytearray(sample())
-        first[cfg.SQUARES] = red
-        write_frame(out, [first])
+        write_frame(out, [sample()])
         write_frame(out, [sample(ply=1), sample(-1)])
-    assert [len(g) for g in games(path)] == [2, 1]
     result = validate(Model(), path, torch.device("cpu"), batch_size=2)
     assert result["samples"] == 3
-    assert result["policy_loss"] == pytest.approx(-math.log(.75))
+    assert result["policy_loss"] == pytest.approx(-math.log(0.75))
     assert result["wdl_loss"] == pytest.approx(4 * math.log(2) / 3)
     assert result["top1"] == 1
     assert cfg.parse_args(["--validation", str(path)]).validation == path
     with pytest.raises(SystemExit):
         cfg.parse_args(["--supervised", str(path), "--validation", str(path)])
 
+    # 验证 load_model 自动推断自定义网络尺寸（兼容 state_dict 与 checkpoint）。
+    small = PolicyValueNet(blocks=2, channels=16)
+    snap_path = tmp_path / "snap.pt"
+    ckpt_path = tmp_path / "ckpt.pt"
+    torch.save(small.state_dict(), snap_path)
+    torch.save({"model": small.state_dict(), "global_step": 5}, ckpt_path)
+    for weight_path in (snap_path, ckpt_path):
+        loaded = load_model(weight_path, torch.device("cpu"))
+        assert len(loaded.residual_blocks) == 2
+        assert loaded.input_block[0].out_channels == 16
+        torch.testing.assert_close(loaded.state_dict(), small.state_dict())
 
-def test_invalid_frame_and_mirror(tmp_path):
+
+def test_invalid_frame_and_mirror(tmp_path, split_mod):
     board = bytes(range(91))
-    assert mirror(board)[0] == 8 and mirror(board)[-1] == 90
-    assert mirror(mirror(board)) == board
+    assert split_mod.mirror(board)[0] == 8 and split_mod.mirror(board)[-1] == 90
+    assert split_mod.mirror(split_mod.mirror(board)) == board
     path = tmp_path / "broken.bin"
     path.write_bytes(struct.pack("<I", 10) + b"x")
     with pytest.raises(ValueError):
-        list(samples(path))
+        list(iter_samples(path))
+    with pytest.raises(ValueError):
+        list(split_mod.samples(path))
 
 
-def test_split_keeps_entire_games_and_filters_shared_boards(tmp_path):
-    from split_supervised import split
+def test_split_keeps_entire_games_and_filters_shared_boards(tmp_path, split_mod):
     path = tmp_path / "source.bin"
     # 每局开局相同，后续局面唯一。让一局跨越两帧。
     with path.open("wb") as out:
@@ -63,22 +81,21 @@ def test_split_keeps_entire_games_and_filters_shared_boards(tmp_path):
             board = i.to_bytes(2, "little") + b"\x01"
             write_frame(out, [board + sample(ply=1)[3:]])
     target = tmp_path / "split"
-    split(path, target)
-    train = list(games(target / "train.bin"))
-    valid = list(samples(target / "validation.bin"))
-    assert all(len(game) == 2 for game in train)
-    assert len(train) + len(valid) == 600
-    assert all(row[92] == 1 for row in valid)
-    boards = {bytes(row[:91]) for game in train for row in game}
-    assert all(bytes(row[:91]) not in boards and mirror(bytes(row[:91])) not in boards for row in valid)
+    split_mod.split(path, target)
+    train_games = list(split_mod.games(target / "train.bin"))
+    valid = list(split_mod.samples(target / "validation.bin"))
+    assert all(len(game) == 2 for game in train_games)
+    assert len(train_games) + len(valid) == 600
+    assert all(r[92] == 1 for r in valid)
+    boards = {bytes(r[:91]) for game in train_games for r in game}
+    assert all(
+        bytes(r[:91]) not in boards and split_mod.mirror(bytes(r[:91])) not in boards
+        for r in valid
+    )
 
 
 def test_supervised_long_no_capture_history():
-    import numpy as np
-    from position import decode_state
-
-    row = bytearray(sample())
-    row[91] = 162
-    state = np.empty((cfg.STATE_CHANNELS, cfg.HEIGHT, cfg.WIDTH), np.int8)
-    decode_state(row, 0, state)
-    assert (state[-1] == cfg.NO_CAPTURE_DRAW_MOVES).all()
+    row_bytes = bytearray(sample())
+    row_bytes[91] = 162
+    states, *_ = unpack_samples([bytes(row_bytes)])
+    assert (states[0, -1] == cfg.NO_CAPTURE_DRAW_MOVES).all()

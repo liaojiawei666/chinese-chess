@@ -4,21 +4,27 @@ set positional-arguments
 
 # uv sync uses maturin to build the PyO3 extension.
 train *args: sync
-    .venv/bin/python src/main.py "$@"
+    .venv/bin/python train/main.py "$@"
 
-tensorboard: sync
-    .venv/bin/tensorboard --logdir local/runs
+validate *args: sync
+    .venv/bin/python train/validate.py "$@"
+
+eval *args: sync
+    .venv/bin/python eval/main.py "$@"
 
 test: test-rust test-python
 
 test-rust:
-    cargo test --locked -p engine
+    cargo test --locked --workspace
 
 test-python: sync
     .venv/bin/python -m pytest
 
-build: sync
-    cargo build --locked --release -p engine --examples
+export-onnx *args:
+    uv run --with onnx python scripts/export_onnx.py "$@"
+
+play *args:
+    cargo run --release -p play -- "$@"
 
 sync:
     uv sync --locked --group dev

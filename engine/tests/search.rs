@@ -1,11 +1,13 @@
 use engine::inference::UniformEvaluator;
-use engine::player::{MctsPlayer, MctsPlayerConfig, Player};
+use engine::player::{MctsPlayer, MctsPlayerConfig};
 use engine::rule::{ChessGame, Color};
 use engine::selfplay::play_one_game;
 
 fn config(num_simulations: usize) -> MctsPlayerConfig {
     MctsPlayerConfig {
         num_simulations,
+        fast_simulations: num_simulations,
+        full_search_prob: 1.0,
         c_puct: 1.5,
         dirichlet_alpha: 0.15,
         dirichlet_fraction: 0.0,
@@ -18,13 +20,13 @@ fn config(num_simulations: usize) -> MctsPlayerConfig {
 }
 
 #[tokio::test]
-async fn best_move_keeps_game_unchanged() {
+async fn select_move_keeps_game_unchanged() {
     let mut game = ChessGame::start_pos();
     let mut player = MctsPlayer::new(UniformEvaluator, config(32));
     let board = game.board().get_piece_index_board();
     let mut legal_moves = game.legal_moves();
 
-    let best = player.best_move(&mut game).await.unwrap();
+    let best = player.select_move(&mut game).await.unwrap();
 
     assert_eq!(board, game.board().get_piece_index_board());
     assert_eq!(game.board().side_to_move(), Color::Red);
@@ -33,9 +35,9 @@ async fn best_move_keeps_game_unchanged() {
     legal_moves.sort_unstable_by_key(|mv| mv.action());
     restored.sort_unstable_by_key(|mv| mv.action());
     assert_eq!(restored, legal_moves);
-    let visits = player.policy_weights();
-    assert_eq!(visits.iter().map(|(_, n)| n).sum::<u32>(), 32);
-    assert_eq!(best, visits.iter().max_by_key(|(_, n)| n).unwrap().0);
+    let edges = player.policy_edges();
+    assert_eq!(edges.iter().map(|(_, n, _)| n).sum::<u32>(), 32);
+    assert_eq!(best, edges.iter().max_by_key(|(_, n, _)| n).unwrap().0);
 }
 
 #[tokio::test]
@@ -57,22 +59,22 @@ async fn test_mcts_policy_target_legal_only() {
 async fn apply_move_reuses_search_tree() {
     let mut game = ChessGame::start_pos();
     let mut player = MctsPlayer::new(UniformEvaluator, config(64));
-    let best = player.best_move(&mut game).await.unwrap();
+    let best = player.select_move(&mut game).await.unwrap();
     let best_visits = player
-        .policy_weights()
+        .policy_edges()
         .iter()
-        .map(|(_, n)| *n)
+        .map(|(_, n, _)| *n)
         .max()
         .unwrap();
     assert!(best_visits > 1);
 
     game.apply_move(best).unwrap();
     player.apply_move(best);
-    assert!(player.policy_weights().is_empty());
+    assert!(player.policy_edges().is_empty());
     assert_eq!(game.board().side_to_move(), Color::Black);
 
-    player.best_move(&mut game).await.unwrap();
-    let total_visits: u32 = player.policy_weights().iter().map(|(_, n)| n).sum();
+    player.select_move(&mut game).await.unwrap();
+    let total_visits: u32 = player.policy_edges().iter().map(|(_, n, _)| n).sum();
     // 第一次访问只展开节点，后续访问才计入该节点的出边。
     assert_eq!(total_visits, 64 + best_visits - 1);
 }
@@ -86,7 +88,7 @@ async fn test_full_game_terminates() {
         if game.status().is_terminal() {
             break;
         }
-        let mv = player.best_move(&mut game).await.unwrap();
+        let mv = player.select_move(&mut game).await.unwrap();
         game.apply_move(mv).unwrap();
         player.apply_move(mv);
     }
@@ -96,44 +98,20 @@ async fn test_full_game_terminates() {
 #[tokio::test]
 async fn new_game_resets_search_statistics() {
     let mut player = MctsPlayer::new(UniformEvaluator, config(8));
-    player.best_move(&mut ChessGame::start_pos()).await.unwrap();
-    assert!(!player.policy_weights().is_empty());
+    player
+        .select_move(&mut ChessGame::start_pos())
+        .await
+        .unwrap();
+    assert!(!player.policy_edges().is_empty());
 
     player.new_game();
-    assert!(player.policy_weights().is_empty());
-    player.best_move(&mut ChessGame::start_pos()).await.unwrap();
-    let total_visits: u32 = player.policy_weights().iter().map(|(_, count)| count).sum();
+    assert!(player.policy_edges().is_empty());
+    player
+        .select_move(&mut ChessGame::start_pos())
+        .await
+        .unwrap();
+    let total_visits: u32 = player.policy_edges().iter().map(|(_, count, _)| count).sum();
     assert_eq!(total_visits, 8);
-}
-
-#[tokio::test]
-async fn evaluation_move_limit_preserves_game_status() {
-    use engine::rule::{Move, Position};
-
-    struct FixedMove(Move);
-    impl Player for FixedMove {
-        async fn best_move(&mut self, _: &mut ChessGame) -> anyhow::Result<Move> {
-            Ok(self.0)
-        }
-    }
-
-    let mut red = FixedMove(Move::new(Position::new(7, 7), Position::new(4, 7)));
-    let mut black = FixedMove(Move::new(Position::new(7, 2), Position::new(4, 2)));
-    let mut game = ChessGame::start_pos();
-    let status = engine::play_game(&mut game, &mut red, &mut black, 2)
-        .await
-        .unwrap();
-    assert_eq!(game.moves().count(), 2);
-    assert!(!status.is_terminal());
-    assert_eq!(game.status(), status);
-
-    // 最后一步恰好将杀，保留真实胜负。
-    let mut game = ChessGame::from_fen("3k5/3a5/3R5/9/9/9/9/9/4R4/4K4 w").unwrap();
-    let mut red = FixedMove(Move::new(Position::new(4, 8), Position::new(4, 0)));
-    let status = engine::play_game(&mut game, &mut red, &mut black, 1)
-        .await
-        .unwrap();
-    assert_eq!(status.winner(), Some(Color::Red));
 }
 
 #[tokio::test]
@@ -142,7 +120,7 @@ async fn proven_move_is_the_only_policy_target_even_with_temperature() {
     let mut settings = config(128);
     settings.temperature = 1.0;
     let mut player = MctsPlayer::new(UniformEvaluator, settings);
-    let mv = player.best_move(&mut game).await.unwrap();
-    assert_eq!(player.policy_weights(), &[(mv, 1)]);
+    let mv = player.select_move(&mut game).await.unwrap();
+    assert_eq!(player.policy_edges(), &[(mv, 1, 1.0)]);
     assert!(game.apply_move(mv).unwrap().is_terminal());
 }

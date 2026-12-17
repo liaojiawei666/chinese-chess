@@ -2,12 +2,15 @@
 import argparse
 import json
 import os
+from pathlib import Path
 from statistics import median
+import sys
 from threading import Lock
 from time import perf_counter, process_time, sleep
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "train"))
 import config as cfg
 from train_data import ReplayConfig, TrainData
 
@@ -127,7 +130,8 @@ def consume(data, seconds, rng, gpu):
 
 def measure(args, games, seed):
     config = cfg.SelfplayConfig(num_parallel_games=games, train_sample_batch_size=args.train_batch)
-    config.player.num_simulations = args.simulations
+    config.player.num_simulations = config.player.fast_simulations = args.simulations
+    config.player.full_search_prob = 1.0
     config.inference.batch_size = args.infer_batch
     replay = ReplayConfig(max(8192, args.train_batch), args.train_batch, args.train_batch,
                           cfg.REUSE_RATIO, cfg.MIRROR_PROBABILITY, 2**63 - 1)

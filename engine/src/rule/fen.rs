@@ -12,10 +12,10 @@ impl Board {
 
         let squares = parse_fen_squares(parts[0])?;
 
-        let side_to_move = if parts.len() > 1 && parts[1] == "b" {
-            Color::Black
-        } else {
-            Color::Red
+        let side_to_move = match parts.get(1).copied() {
+            None | Some("w" | "r") => Color::Red,
+            Some("b") => Color::Black,
+            Some(side) => return Err(format!("Invalid side to move in FEN: {side}")),
         };
 
         let no_capture_plies = parts.get(4).map_or(Ok(0), |s| {
@@ -43,7 +43,8 @@ impl Board {
 
 fn parse_fen_squares(board_str: &str) -> Result<Squares<Option<Piece>>, String> {
     let mut squares: Squares<Option<Piece>> = [[None; BOARD_WIDTH as usize]; BOARD_HEIGHT as usize];
-    let mut piece_id: u8 = 0;
+    let mut color_counts: [u8; 2] = [0, 0];
+    let mut king_counts: [u8; 2] = [0, 0];
 
     let rows: Vec<&str> = board_str.split('/').collect();
     if rows.len() != BOARD_HEIGHT as usize {
@@ -80,7 +81,15 @@ fn parse_fen_squares(board_str: &str) -> Result<Squares<Option<Piece>>, String> 
                 if x >= BOARD_WIDTH as usize {
                     return Err(format!("row {y} exceeds width {BOARD_WIDTH}"));
                 }
-                piece_id += 1;
+                let color_idx = color.index();
+                let piece_id = color_counts[color_idx];
+                if piece_id >= 16 {
+                    return Err(format!("too many {color:?} pieces in FEN"));
+                }
+                if kind == PieceKind::King {
+                    king_counts[color_idx] += 1;
+                }
+                color_counts[color_idx] = piece_id + 1;
                 squares[y][x] = Some(Piece::new(piece_id, color, kind));
                 x += 1;
             }
@@ -89,6 +98,15 @@ fn parse_fen_squares(board_str: &str) -> Result<Squares<Option<Piece>>, String> 
             return Err(format!(
                 "row {} has width {}, expected {}",
                 y, x, BOARD_WIDTH
+            ));
+        }
+    }
+
+    for color in Color::all() {
+        let count = king_counts[color.index()];
+        if count != 1 {
+            return Err(format!(
+                "FEN must contain exactly one {color:?} king, got {count}"
             ));
         }
     }

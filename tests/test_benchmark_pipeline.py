@@ -2,8 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from sample_data import row
-from split_supervised import write_frame
+from sample_data import row, write_frame
 
 
 @pytest.fixture
@@ -13,13 +12,11 @@ def benchmark(monkeypatch):
     return benchmark_pipeline
 
 
-@pytest.mark.parametrize("side", [0, 255])
-def test_supervised_only(benchmark, tmp_path, side):
+def test_supervised_only(benchmark, tmp_path):
     path = tmp_path / "data.bin"
-    sample = bytearray(row(1))
-    sample[90] = side
     with path.open("wb") as out:
-        write_frame(out, [sample] * 10)
+        for _ in range(5):
+            write_frame(out, [row(1), row(1)])
     original = path.read_bytes()
     args = benchmark.parse_args(["supervised", "--data", str(path), "--train-batch", "2",
                                  "--replay-buffer", "3", "--total-samples", "4"])
@@ -28,7 +25,7 @@ def test_supervised_only(benchmark, tmp_path, side):
     with data:
         for _ in range(4):
             states, *_ = next(data)
-            assert (states[:, -2] == -1).all()
+            assert (states[:, -2] == 1).all()
     assert data.finished and data.received_samples == 4
     assert data.stats().supervised_sampled == data.stats().sampled_samples == 8
     assert path.read_bytes() == original
@@ -61,11 +58,10 @@ def test_reinforcement_limits(benchmark):
 def test_moves_count_real_plies_before_game_ends(benchmark):
     from dataclasses import asdict
     import numpy as np
-    from chess_engine import TrainData
+    from chess_engine import Selfplay
 
-    config = benchmark.cfg.RunConfig(parallel_games=1, simulations=4, infer_batch_size=1)
-    engine = TrainData(1, 1, 1, 1, 0, 10)
-    engine.start(asdict(config.selfplay()))
+    config = benchmark.cfg.RunConfig(parallel_games=1, simulations=4, fast_simulations=4, infer_batch_size=1)
+    engine = Selfplay(asdict(config.selfplay()))
     try:
         for _ in range(12):
             batch = engine.next_inference_batch()

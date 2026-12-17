@@ -35,7 +35,7 @@ impl ChessGame {
         let mut game = Self {
             initial_fen,
             board,
-            status: GameStatus::ongoing(),
+            status: GameStatus::Ongoing,
             zobrist_hash_history,
             move_info_history: Vec::new(),
             status_history: Vec::new(),
@@ -59,31 +59,39 @@ impl ChessGame {
 
     /// 从初始局面到当前局面的全部落子，按时间正序排列。
     pub fn moves(&self) -> impl Iterator<Item = Move> + '_ {
-        self.move_info_history
-            .iter()
-            .map(|info| info.move_and_capture().0)
+        self.move_info_history.iter().map(MoveInfo::mv)
     }
 
     /// 校验并提交一步棋，返回落子后的裁决结果。
     pub fn apply_move(&mut self, mv: Move) -> Result<GameStatus, MoveError> {
-        self.apply_move_with_options(mv, true, true)
+        if self.status.is_terminal() {
+            return Err(MoveError::GameOver);
+        }
+        legal_moves::validate_move(&mut self.board, mv).map_err(MoveError::IllegalMove)?;
+        Ok(self.push_move(mv, true))
     }
 
-    /// 仅对已知合法走法跳过校验。仅当子节点已缓存裁决时跳过裁决，
-    /// 此时游戏状态暂记为进行中，终局价值由搜索树提供。
-    pub(crate) fn apply_move_with_options(
+    /// 对已知合法走法提交一步棋并裁决。
+    pub(crate) fn apply_legal_move(&mut self, mv: Move) -> Result<GameStatus, MoveError> {
+        if self.status.is_terminal() {
+            return Err(MoveError::GameOver);
+        }
+        Ok(self.push_move(mv, true))
+    }
+
+    /// 对已知合法走法提交一步棋并跳过裁决（游戏状态暂记为进行中）。
+    /// 仅用于搜索树已缓存裁决的内部节点或允许在判和后继续回放的监督棋谱。
+    pub(crate) fn apply_legal_move_without_judge(
         &mut self,
         mv: Move,
-        validate: bool,
-        judge: bool,
     ) -> Result<GameStatus, MoveError> {
         if self.status.is_terminal() {
             return Err(MoveError::GameOver);
         }
-        if validate {
-            legal_moves::validate_move(&mut self.board, mv).map_err(MoveError::IllegalMove)?;
-        }
+        Ok(self.push_move(mv, false))
+    }
 
+    fn push_move(&mut self, mv: Move, judge: bool) -> GameStatus {
         self.status_history.push(self.status);
         self.move_info_history.push(self.board.make_move(mv));
         self.zobrist_hash_history
@@ -94,9 +102,9 @@ impl ChessGame {
         self.status = if judge {
             self.judge()
         } else {
-            GameStatus::ongoing()
+            GameStatus::Ongoing
         };
-        Ok(self.status)
+        self.status
     }
 
     /// 撤销最近一步棋，恢复该步之前的局面和裁决状态。
@@ -121,18 +129,17 @@ impl ChessGame {
         legal_moves::legal_moves(&mut self.board, side)
     }
 
-    /// 从当前局面的合法走法中找出第一步能立即获胜的棋。每次试走后恢复棋局。
-    pub(crate) fn find_immediate_win(&mut self, legal_moves: &[Move]) -> Option<Move> {
+    /// 从当前局面的合法走法中找出一步将死或困毙对手的棋。每次试走后恢复棋盘。
+    pub(crate) fn find_immediate_mate(&mut self, legal_moves: &[Move]) -> Option<Move> {
         if self.status.is_terminal() {
             return None;
         }
-        let side = self.board.side_to_move();
+        let enemy = self.board.side_to_move().opposite();
         legal_moves.iter().copied().find(|&mv| {
-            let result = self
-                .apply_move_with_options(mv, false, true)
-                .expect("legal move in ongoing game");
-            self.undo_move();
-            result.winner() == Some(side)
+            let move_info = self.board.make_move(mv);
+            let is_mate = !legal_moves::has_legal_move(&mut self.board, enemy);
+            self.board.undo_move(&move_info);
+            is_mate
         })
     }
 
