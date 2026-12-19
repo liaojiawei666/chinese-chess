@@ -1,94 +1,84 @@
-use std::sync::Mutex;
-
-use numpy::{IntoPyArray, PyArray1, PyArray4, PyArrayMethods, PyReadonlyArray1};
+use super::{json_input, runtime};
+use crate::inference::Ready;
+use crate::{SelfplayEngine, config::SelfplayConfig};
 use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
+    buffer::PyBuffer,
+    exceptions::PyValueError,
     prelude::*,
     types::{PyBytes, PyDict},
 };
 
-use super::{json_input, runtime};
-use crate::{
-    SelfplayEngine,
-    config::SelfplayConfig,
-    inference::{BatchResponder, InferenceBatch},
-    position::{CHANNELS, HEIGHT, WIDTH},
-};
-
-#[pyclass(name = "Batch")]
-pub(crate) struct PyBatch {
-    #[pyo3(get)]
-    states: Py<PyArray4<i8>>,
-    #[pyo3(get)]
-    action_ids: Py<PyArray1<u16>>,
-    #[pyo3(get)]
-    action_offsets: Py<PyArray1<u32>>,
-    responder: Mutex<Option<BatchResponder>>,
-}
-
-impl PyBatch {
-    fn from_native(py: Python<'_>, batch: InferenceBatch) -> PyResult<Self> {
-        let n = batch.response.size();
-        Ok(Self {
-            states: batch
-                .states
-                .into_pyarray(py)
-                .reshape([n, CHANNELS, HEIGHT, WIDTH])?
-                .unbind(),
-            action_ids: batch.actions.into_pyarray(py).unbind(),
-            action_offsets: batch.response.offsets.clone().into_pyarray(py).unbind(),
-            responder: Mutex::new(Some(batch.response)),
-        })
-    }
-}
-
-#[pymethods]
-impl PyBatch {
-    fn complete(
-        &self,
-        values: PyReadonlyArray1<'_, f32>,
-        probabilities: PyReadonlyArray1<'_, f32>,
-    ) -> PyResult<()> {
-        let values = values
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("values must be contiguous"))?;
-        let probabilities = probabilities
-            .as_slice()
-            .map_err(|_| PyValueError::new_err("probabilities must be contiguous"))?;
-
-        let mut guard = self.responder.lock().unwrap();
-        let responder = guard
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("inference batch already completed"))?;
-        if values.len() != responder.size() || probabilities.len() != responder.action_count() {
-            return Err(PyValueError::new_err("invalid inference response length"));
-        }
-        let responder = guard.take().unwrap();
-        responder
-            .complete(values, probabilities)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
-    }
-}
-
 #[pyclass(name = "Selfplay")]
 pub(crate) struct PySelfplay {
+    // 字段按声明顺序析构。先停止引擎，再释放 Tensor 和导出的内存。
     engine: SelfplayEngine,
+    _input_memory: PyBuffer<u8>,
+    _output_memory: PyBuffer<u8>,
+    inputs: Py<PyAny>,
+    outputs: Py<PyAny>,
 }
 
 #[pymethods]
 impl PySelfplay {
     #[new]
-    fn new(config: &Bound<'_, PyAny>) -> PyResult<Self> {
+    fn new(
+        config: &Bound<'_, PyAny>,
+        input_buffer: &Bound<'_, PyAny>,
+        output_buffer: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
         let config: SelfplayConfig = json_input(config)?;
-        let engine = SelfplayEngine::start(config).map_err(runtime)?;
-        Ok(Self { engine })
+        let inputs = memory(
+            input_buffer,
+            config.inference.batch_size,
+            config.inference.input_slots,
+        )?;
+        let outputs = memory(
+            output_buffer,
+            config.inference.batch_size,
+            config.inference.output_slots,
+        )?;
+        let bytes = |export: &PyBuffer<u8>| {
+            std::ptr::slice_from_raw_parts_mut(export.buf_ptr().cast::<u8>(), export.len_bytes())
+        };
+        // SAFETY: 导出对象保活连续内存，Python 仅在槽位交接期间访问对应视图。
+        let engine = unsafe { SelfplayEngine::start(config, bytes(&inputs), bytes(&outputs)) }
+            .map_err(runtime)?;
+        Ok(Self {
+            engine,
+            _input_memory: inputs,
+            _output_memory: outputs,
+            inputs: input_buffer.clone().unbind(),
+            outputs: output_buffer.clone().unbind(),
+        })
     }
 
-    fn next_inference_batch(&self, py: Python<'_>) -> PyResult<Option<PyBatch>> {
-        let Some(batch) = py.detach(|| self.engine.next_batch()) else {
+    fn next_infer_input_batch(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(batch) = py.detach(|| self.engine.inference().next_input()) else {
             return Ok(None);
         };
-        PyBatch::from_native(py, batch).map(Some)
+        self.view(py, &self.inputs, batch).map(Some)
+    }
+
+    fn release_input(&self, batch_id: u64) -> PyResult<()> {
+        self.engine
+            .inference()
+            .release_input(batch_id)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    fn acquire_output(&self, py: Python<'_>, batch_id: u64) -> PyResult<Option<Py<PyAny>>> {
+        let Some(batch) = py
+            .detach(|| self.engine.inference().acquire_output(batch_id))
+            .map_err(runtime)?
+        else {
+            return Ok(None);
+        };
+        self.view(py, &self.outputs, batch).map(Some)
+    }
+
+    fn submit_output(&self, py: Python<'_>, batch_id: u64) -> PyResult<()> {
+        py.detach(|| self.engine.inference().submit_output(batch_id))
+            .map_err(runtime)
     }
 
     fn try_samples<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
@@ -121,4 +111,36 @@ impl PySelfplay {
         dict.set_item("draws", s.draws)?;
         Ok(dict)
     }
+}
+
+impl PySelfplay {
+    fn view(&self, py: Python<'_>, buffer: &Py<PyAny>, batch: Ready) -> PyResult<Py<PyAny>> {
+        buffer
+            .call_method1(
+                py,
+                "_batch",
+                (
+                    batch.slot_id,
+                    batch.batch_id,
+                    batch.position_count,
+                    batch.action_count,
+                ),
+            )
+            .inspect_err(|_| {
+                let _ = py.detach(|| self.engine.stop());
+            })
+    }
+}
+
+fn memory(buffer: &Bound<'_, PyAny>, size: usize, slots: usize) -> PyResult<PyBuffer<u8>> {
+    if buffer.len()? != slots || buffer.getattr("batch_size")?.extract::<usize>()? != size {
+        return Err(PyValueError::new_err(
+            "inference buffer dimensions do not match config",
+        ));
+    }
+    let export = PyBuffer::<u8>::get(&buffer.getattr("storage")?.call_method0("numpy")?)?;
+    if export.readonly() || !export.is_c_contiguous() {
+        return Err(PyValueError::new_err("expected contiguous writable bytes"));
+    }
+    Ok(export)
 }

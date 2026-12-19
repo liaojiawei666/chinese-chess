@@ -5,6 +5,8 @@ use serde::Deserialize;
 pub struct InferenceConfig {
     pub batch_size: usize,
     pub timeout_ms: u64,
+    pub input_slots: usize,
+    pub output_slots: usize,
 }
 
 #[derive(Deserialize)]

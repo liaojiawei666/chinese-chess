@@ -1,4 +1,8 @@
-use engine::{SelfplayEngine, config::SelfplayConfig};
+use engine::{
+    SelfplayEngine,
+    config::SelfplayConfig,
+    position::{CHANNELS, SQUARES},
+};
 use serde_json::json;
 
 fn selfplay_config() -> SelfplayConfig {
@@ -6,7 +10,7 @@ fn selfplay_config() -> SelfplayConfig {
         "num_parallel_games": 2,
         "game_queue_capacity": 2,
         "train_sample_batch_size": 2,
-        "inference": {"batch_size": 1, "timeout_ms": 2},
+        "inference": {"batch_size": 1, "timeout_ms": 2, "input_slots": 4, "output_slots": 4},
         "player": {
             "num_simulations": 1,
             "fast_simulations": 1,
@@ -20,15 +24,60 @@ fn selfplay_config() -> SelfplayConfig {
     .unwrap()
 }
 
+fn with_engine(config: SelfplayConfig, test: impl FnOnce(&SelfplayEngine)) {
+    let cfg = &config.inference;
+    let max_moves = 16 * (SQUARES - 1);
+    let mut inputs =
+        vec![0u16; cfg.input_slots * cfg.batch_size * (CHANNELS * SQUARES / 2 + max_moves + 1)];
+    let mut outputs = vec![0f32; cfg.output_slots * cfg.batch_size * (max_moves + 1)];
+    // SAFETY: 测试独占两块内存，先析构引擎再释放数组。
+    let engine = unsafe {
+        SelfplayEngine::start(
+            config,
+            bytemuck::cast_slice_mut(&mut inputs),
+            bytemuck::cast_slice_mut(&mut outputs),
+        )
+    }
+    .unwrap();
+    test(&engine);
+}
+
 #[test]
 fn stop_unblocks_consumers_with_two_outstanding_batches() {
-    let engine = SelfplayEngine::start(selfplay_config()).unwrap();
-    let _first = engine.next_batch().unwrap();
-    let _second = engine.next_batch().unwrap();
-    std::thread::scope(|scope| {
-        let inference = scope.spawn(|| engine.next_batch());
+    with_engine(selfplay_config(), |engine| {
+        let _first = engine.inference().next_input().unwrap();
+        let _second = engine.inference().next_input().unwrap();
+        std::thread::scope(|scope| {
+            let inference = scope.spawn(|| engine.inference().next_input());
+            engine.stop().unwrap();
+            assert!(inference.join().unwrap().is_none());
+        });
         engine.stop().unwrap();
-        assert!(inference.join().unwrap().is_none());
     });
-    engine.stop().unwrap();
+}
+
+#[test]
+fn stop_unblocks_exhausted_output_and_pending_queues() {
+    let mut config = selfplay_config();
+    config.num_parallel_games = 3;
+    config.inference.input_slots = 1;
+    config.inference.output_slots = 1;
+    with_engine(config, |engine| {
+        let first = engine.inference().next_input().unwrap();
+        engine.inference().release_input(first.batch_id).unwrap();
+        let second = engine.inference().next_input().unwrap();
+        engine.inference().release_input(second.batch_id).unwrap();
+        let _held = engine
+            .inference()
+            .acquire_output(first.batch_id)
+            .unwrap()
+            .unwrap();
+        std::thread::scope(|scope| {
+            let output = scope.spawn(|| engine.inference().acquire_output(second.batch_id));
+            let next = scope.spawn(|| engine.inference().next_input());
+            engine.stop().unwrap();
+            assert!(output.join().unwrap().unwrap().is_none());
+            assert!(next.join().unwrap().is_none());
+        });
+    });
 }

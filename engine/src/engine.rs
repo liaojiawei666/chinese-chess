@@ -1,3 +1,4 @@
+use crate::inference::Inference;
 use std::{
     sync::{Arc, Mutex},
     thread,
@@ -11,16 +12,13 @@ use tokio::{
 
 use crate::{
     config::SelfplayConfig,
-    inference::{InferenceBatch, batcher},
     selfplay::{pack_and_send_sample_batches, selfplay_worker},
     stats::{SelfplayStats, SelfplayStatsSnapshot},
 };
 
-const SELFPLAY_INFLIGHT_BATCHES: usize = 2;
-
 /// 自对弈引擎：后台 Tokio 线程并发跑局，同步暴露推理批次和打包样本流。
 pub struct SelfplayEngine {
-    batches: Mutex<mpsc::Receiver<InferenceBatch>>,
+    inference: Inference,
     samples: Mutex<mpsc::Receiver<Vec<u8>>>,
     stats: Arc<SelfplayStats>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
@@ -28,7 +26,14 @@ pub struct SelfplayEngine {
 }
 
 impl SelfplayEngine {
-    pub fn start(config: SelfplayConfig) -> Result<Self> {
+    /// # Safety
+    /// 调用方保证两块连续、已初始化的内存在引擎销毁前始终有效。
+    /// 仅在获得槽位至交还槽位之间访问，交还前必须完成异步传输。
+    pub unsafe fn start(
+        config: SelfplayConfig,
+        input: *mut [u8],
+        output: *mut [u8],
+    ) -> Result<Self> {
         ensure!(
             config.num_parallel_games > 0 && config.inference.batch_size > 0,
             "parallel games and batch size must be positive"
@@ -38,7 +43,9 @@ impl SelfplayEngine {
             "empty sample queue or batch"
         );
 
-        let (batch_tx, batch_rx) = mpsc::channel(SELFPLAY_INFLIGHT_BATCHES);
+        // SAFETY: 调用方保证内存有效，析构时先停止并等待组批任务。
+        let (inference, evaluator, collector) =
+            unsafe { Inference::new(config.inference, input, output)? };
         let (sample_tx, sample_rx) = mpsc::channel(1);
         let (stop_tx, stop_rx) = oneshot::channel();
         let stats = Arc::new(SelfplayStats::default());
@@ -49,44 +56,41 @@ impl SelfplayEngine {
             .spawn(move || {
                 let rt = tokio::runtime::Runtime::new()?;
                 rt.block_on(async move {
-                    let run = async move {
-                        let (evaluator, batches) =
-                            batcher(&config.inference, SELFPLAY_INFLIGHT_BATCHES, batch_tx);
-                        let (game_tx, game_rx) = mpsc::channel(config.game_queue_capacity);
-                        let mut workers = JoinSet::new();
-                        for id in 0..config.num_parallel_games {
-                            workers.spawn(selfplay_worker(
-                                id,
-                                evaluator.clone(),
-                                game_tx.clone(),
-                                config.player,
-                                worker_stats.clone(),
-                            ));
-                        }
-                        drop((game_tx, evaluator));
-
-                        let result = tokio::select! {
-                            res = pack_and_send_sample_batches(sample_tx, game_rx, config.train_sample_batch_size) => res.map_err(Into::into),
-                            res = batches => res,
-                            worker = workers.join_next() => match worker {
-                                Some(Err(err)) => Err(err.into()),
-                                Some(Ok(Err(err))) => Err(err),
-                                _ => Err(anyhow::anyhow!("self-play worker stopped unexpectedly")),
-                            }
-                        };
-                        workers.shutdown().await;
-                        result
-                    };
-
-                    tokio::select! {
-                        _ = stop_rx => Ok(()),
-                        result = run => result,
+                    let (game_tx, game_rx) = mpsc::channel(config.game_queue_capacity);
+                    let mut workers = JoinSet::new();
+                    for id in 0..config.num_parallel_games {
+                        workers.spawn(selfplay_worker(
+                            id,
+                            evaluator.clone(),
+                            game_tx.clone(),
+                            config.player,
+                            worker_stats.clone(),
+                        ));
                     }
+                    drop((game_tx, evaluator));
+
+                    let samples = pack_and_send_sample_batches(
+                        sample_tx,
+                        game_rx,
+                        config.train_sample_batch_size,
+                    );
+                    let result = tokio::select! {
+                        res = samples => res.map_err(Into::into),
+                        _ = stop_rx => Ok(()),
+                        res = collector => res,
+                        worker = workers.join_next() => match worker {
+                            Some(Err(err)) => Err(err.into()),
+                            Some(Ok(Err(err))) => Err(err),
+                            _ => Err(anyhow::anyhow!("self-play worker stopped unexpectedly")),
+                        }
+                    };
+                    workers.shutdown().await;
+                    result
                 })
             })?;
 
         Ok(Self {
-            batches: Mutex::new(batch_rx),
+            inference,
             samples: Mutex::new(sample_rx),
             stats,
             stop: Mutex::new(Some(stop_tx)),
@@ -94,8 +98,8 @@ impl SelfplayEngine {
         })
     }
 
-    pub fn next_batch(&self) -> Option<InferenceBatch> {
-        self.batches.lock().unwrap().blocking_recv()
+    pub fn inference(&self) -> &Inference {
+        &self.inference
     }
 
     pub fn try_samples(&self) -> Result<Option<Vec<u8>>> {
@@ -140,11 +144,6 @@ impl SelfplayEngine {
 
 impl Drop for SelfplayEngine {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.lock().unwrap().take() {
-            let _ = stop.send(());
-        }
-        if let Some(worker) = self.worker.lock().unwrap().take() {
-            let _ = worker.join();
-        }
+        let _ = self.stop();
     }
 }
