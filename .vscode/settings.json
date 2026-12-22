@@ -1,3 +1,4 @@
 {
-    "python.analysis.extraPaths": ["./src"]
+    "python.analysis.extraPaths": ["./train", "./train/scripts"],
+    "python.analysis.stubPath": "./train/typings"
 }

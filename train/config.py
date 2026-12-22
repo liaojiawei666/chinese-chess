@@ -15,9 +15,31 @@ STATE_CHANNELS = HISTORY + 2  # 棋盘历史、行棋方、连续未吃子步数
 INPUT_CHANNELS = 2 * HISTORY * PIECE_TYPES + 2
 ACTION_SIZE = SQUARES * SQUARES
 
-# ResNet 主干默认值
-HIDDEN_CHANNELS = 128
-RESIDUAL_BLOCKS = 10
+# 主干网络默认值
+DEFAULT_ARCH = "resnet"
+ARCHITECTURES = ("base", "resnet", "hybrid")
+HIDDEN_CHANNELS = 192
+RESIDUAL_BLOCKS = 15
+ATTENTION_HEADS = 4
+ATTENTION_FFN_RATIO = 2
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    arch: str = DEFAULT_ARCH
+    blocks: int = RESIDUAL_BLOCKS
+    channels: int = HIDDEN_CHANNELS
+    num_heads: int = ATTENTION_HEADS
+    ffn_ratio: int = ATTENTION_FFN_RATIO
+
+    def __post_init__(self):
+        if self.arch not in ARCHITECTURES:
+            raise ValueError(f"未知网络架构 {self.arch}")
+        if min(self.blocks, self.channels, self.num_heads, self.ffn_ratio) < 1:
+            raise ValueError("网络尺寸必须为正整数")
+        if self.arch == "hybrid" and self.channels % self.num_heads:
+            raise ValueError(f"hybrid 的通道数必须能被 {self.num_heads} 整除")
+
 
 # 策略头与胜和负预测头
 POLICY_CHANNELS = 64  # 每个起点、终点的特征维度
@@ -30,18 +52,17 @@ MIN_REPLAY_SIZE = 50_000          # 开始训练前积累的样本数
 REUSE_RATIO = 2.0                 # 每个新增样本允许的平均采样次数
 
 # 训练默认值
-TRAIN_BATCH_SIZE = 256
+TRAIN_BATCH_SIZE = 512
 MIRROR_PROBABILITY = 0.5
 LEARNING_RATE = 0.0005
 MIN_LEARNING_RATE = 0.00003
-WARMUP_RATIO = 0.02  # 按累计接收样本数线性预热
+WARMUP_RATIO = 0.02  # 按训练进度线性预热
 WEIGHT_DECAY = 0.0001
 GRAD_CLIP_NORM = 1.0
 MODEL_SYNC_INTERVAL = 200   # 每隔多少个训练步向自对弈推理线程同步内存权重
 CHECKPOINT_INTERVAL = 1_250 # 每隔多少个训练步保存完整训练状态
-SNAPSHOT_INTERVAL = 2_500   # 每隔多少个训练步保存权重快照并计算验证集损失
 LOG_INTERVAL = 100          # 每隔多少个训练步输出平均损失
-MAX_SAMPLES = 25_000_000    # 监督学习和自对弈累计接收的样本总上限
+MAX_SAMPLES = 12_500_000
 
 # 路径常量
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,38 +90,59 @@ class MctsPlayerConfig:
 
 @dataclass
 class InferenceConfig:
-    batch_size: int = 1024
-    timeout_ms: int = 2  # 等待组批的时间，不限制模型推理时间
+    max_batch_size: int = 1024
+    input_slots: int = 4
+    output_slots: int = 4
+    timeout_ms: int = 3  # 等待组批的时间，不限制模型推理时间
+
+
+def default_parallel_games(infer_batch_size: int) -> int:
+    return infer_batch_size * InferenceConfig.input_slots
 
 
 @dataclass
 class SelfplayConfig:
-    num_parallel_games: int = 2048
+    num_parallel_games: int = default_parallel_games(InferenceConfig.max_batch_size)
     game_queue_capacity: int = 32
-    train_sample_batch_size: int = 4096
     player: MctsPlayerConfig = field(default_factory=MctsPlayerConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
 
 
 @dataclass
 class RunConfig:
-    run_name: str = "default"
+    run_name: str | None = None
     runs_dir: Path = RUNS_DIR
     supervised: Path | None = None
     validation: Path | None = None
-    initial_supervised_ratio: float = 1.0
-    stable_supervised_ratio: float = 0.25
-    mix_transition_samples: int = 500_000
+    init_weights: Path | None = None
+    epochs: int = 1
+    max_samples: int = MAX_SAMPLES
+    capacity: int = REPLAY_BUFFER_CAPACITY
+    min_size: int = MIN_REPLAY_SIZE
+    reuse_ratio: float = REUSE_RATIO
+    arch: str = DEFAULT_ARCH
     blocks: int = RESIDUAL_BLOCKS
     channels: int = HIDDEN_CHANNELS
     simulations: int = MctsPlayerConfig.num_simulations
     fast_simulations: int = MctsPlayerConfig.fast_simulations
     full_search_prob: float = MctsPlayerConfig.full_search_prob
-    max_samples: int = MAX_SAMPLES
-    parallel_games: int = SelfplayConfig.num_parallel_games
+    parallel_games: int | None = None
     train_batch_size: int = TRAIN_BATCH_SIZE
-    infer_batch_size: int = InferenceConfig.batch_size
-    snapshot_interval: int = SNAPSHOT_INTERVAL
+    infer_batch_size: int = InferenceConfig.max_batch_size
+
+    def __post_init__(self) -> None:
+        if self.run_name is None:
+            self.run_name = self.mode + (f"-{self.arch}" if self.arch != DEFAULT_ARCH else "")
+        if self.parallel_games is None:
+            self.parallel_games = default_parallel_games(self.infer_batch_size)
+
+    @property
+    def model_config(self) -> ModelConfig:
+        return ModelConfig(self.arch, self.blocks, self.channels)
+
+    @property
+    def mode(self) -> str:
+        return "supervised" if self.supervised else "reinforcement"
 
     @property
     def model_dir(self) -> Path:
@@ -118,77 +160,50 @@ class RunConfig:
                 fast_simulations=self.fast_simulations,
                 full_search_prob=self.full_search_prob,
             ),
-            inference=InferenceConfig(batch_size=self.infer_batch_size),
+            inference=InferenceConfig(max_batch_size=self.infer_batch_size),
         )
 
 
 def parse_args(args=None) -> RunConfig:
-    parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("--run-name", help="实验目录名，同名恢复训练。监督模式默认 supervised，其余默认 default")
-    parser.add_argument("--supervised", type=Path, help="混合训练使用的监督样本文件")
-    parser.add_argument("--validation", type=Path, help="每次保存快照时计算固定验证集损失")
-    for stage, label in (("initial", "初始"), ("stable", "稳定期")):
-        parser.add_argument(
-            f"--{stage}-supervised-ratio",
-            type=float,
-            default=argparse.SUPPRESS,
-            help=f"{label}监督样本比例，范围 0 到 1，默认 {getattr(RunConfig, stage + '_supervised_ratio')}",
-        )
-    options = {
-        "mix_transition_samples": "线性过渡到稳定比例所需的自对弈样本数",
-        "blocks": "残差块数",
-        "channels": "主干通道数",
-        "simulations": "自对弈每步模拟次数",
-        "max_samples": "累计接收样本上限",
-        "parallel_games": "自对弈并发局数",
-        "train_batch_size": "训练批次大小",
-        "infer_batch_size": "自对弈推理最大批次大小",
-        "snapshot_interval": "保存权重快照及验证集评估的训练步数间隔",
-    }
-    parser.add_argument(
-        "--fast-simulations",
-        type=int,
-        default=RunConfig.fast_simulations,
-        help="Playout Cap Randomization 快搜步模拟次数，范围 [1, --simulations]",
-    )
-    parser.add_argument(
-        "--full-search-prob",
-        type=float,
-        default=RunConfig.full_search_prob,
-        help="Playout Cap Randomization 高搜步采样概率，范围 (0, 1]",
-    )
-    for name, help_text in options.items():
-        parser.add_argument(
-            "--" + name.replace("_", "-"),
-            type=int,
-            default=getattr(RunConfig, name),
-            help=help_text,
-        )
-    parsed = vars(parser.parse_args(args))
-    if not parsed["supervised"]:
-        for key in ("initial_supervised_ratio", "stable_supervised_ratio"):
-            if parsed.setdefault(key, 0.0) != 0:
-                parser.error("配置监督混入比例需要 --supervised")
-    run = RunConfig(**parsed)
-    for ratio in (run.initial_supervised_ratio, run.stable_supervised_ratio):
-        if not 0 <= ratio <= 1:
-            parser.error("监督样本比例必须在 0 到 1 之间")
-    if run.validation is not None:
-        if not run.validation.is_file():
-            parser.error("验证集不存在")
-        if run.supervised and run.supervised.resolve() == run.validation.resolve():
-            parser.error("训练与验证不能使用同一文件")
-    if run.run_name is None:
-        run.run_name = "supervised" if run.supervised else RunConfig.run_name
+    parser = argparse.ArgumentParser()
+    modes = parser.add_subparsers(required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--run-name")
+    common.add_argument("--validation", type=Path)
+    common.add_argument("--init-weights", type=Path)
+    common.add_argument("--arch", choices=ARCHITECTURES, default=DEFAULT_ARCH)
+    common.add_argument("--blocks", type=int, default=RESIDUAL_BLOCKS)
+    common.add_argument("--channels", type=int, default=HIDDEN_CHANNELS)
+    common.add_argument("--train-batch-size", type=int, default=TRAIN_BATCH_SIZE)
+
+    sl = modes.add_parser("supervised", parents=[common])
+    sl.add_argument("--data", dest="supervised", type=Path, default=DATA_DIR / "supervised/train.bin")
+    sl.add_argument("--epochs", type=int, default=1)
+
+    rl = modes.add_parser("reinforcement", parents=[common])
+    for key in ("max_samples", "capacity", "min_size", "simulations", "fast_simulations",
+                "parallel_games", "infer_batch_size", "reuse_ratio", "full_search_prob"):
+        default = getattr(RunConfig, key)
+        rl.add_argument("--" + key.replace("_", "-"), type=float if isinstance(default, float) else int,
+                        default=default)
+
+    run = RunConfig(**vars(parser.parse_args(args)))
     if not run.run_name or run.run_name == ".." or Path(run.run_name).name != run.run_name:
         parser.error("--run-name 必须是单个目录名")
-    for name in options:
-        if getattr(run, name) <= 0:
-            parser.error(f"--{name.replace('_', '-')} 必须大于 0")
-    if not 0 < run.fast_simulations <= run.simulations:
-        parser.error("--fast-simulations 必须在 [1, --simulations] 之间")
-    if not 0 < run.full_search_prob <= 1:
-        parser.error("--full-search-prob 必须在 (0, 1] 之间")
-    if run.train_batch_size > min(REPLAY_BUFFER_CAPACITY, run.max_samples):
-        parser.error("训练批次不能超过回放容量或累计样本上限")
+    for path in (run.supervised, run.validation, run.init_weights):
+        if path and not path.is_file():
+            parser.error(f"文件不存在 {path}")
+    if run.supervised and run.validation and run.supervised.samefile(run.validation):
+        parser.error("训练与验证不能使用同一文件")
+    try:
+        _ = run.model_config
+    except ValueError as exc:
+        parser.error(str(exc))
+    if min(run.epochs, run.train_batch_size, run.parallel_games, run.infer_batch_size,
+           run.max_samples, run.min_size) <= 0:
+        parser.error("训练、推理和采样数量必须为正数")
+    if not run.supervised and (run.capacity < run.train_batch_size or not 0 < run.reuse_ratio < float("inf")):
+        parser.error("回放容量不足或复用率无效")
+    if not 0 < run.fast_simulations <= run.simulations or not 0 < run.full_search_prob <= 1:
+        parser.error("快搜次数或高搜概率无效")
     return run

@@ -1,16 +1,9 @@
-pub mod config;
 pub mod constants;
-mod engine;
+pub mod data;
 pub mod inference;
 pub mod player;
-pub mod position;
-pub mod replay_buffer;
 pub mod rule;
-pub mod sample;
 pub mod selfplay;
-pub mod stats;
-
-pub use engine::SelfplayEngine;
 
 #[cfg(feature = "python")]
 pub mod bindings;

@@ -4,8 +4,8 @@
 
 ```bash
 source .venv/bin/activate
-python src/split_supervised.py data/supervised/train.bin data/supervised/split-v1
-python src/validate.py data/supervised/split-v1/validation.bin local/validation/weights/*.pt
+PYTHONPATH=train python train/scripts/split_supervised.py local/raw/supervised.bin data/supervised
+just validate data/supervised/validation.bin local/validation/weights/*.pt
 ```
 
 脚本按每局的棋盘和行棋方序列计算 SHA-256，取前 64 位对 100 取余，余数为零的整局留出。验证侧再排除训练侧见过的棋盘及其左右镜像，保留行棋方，忽略步数和历史。过滤后的验证文件不能拿来恢复完整棋局，搜索复盘使用同目录的 history.jsonl。
@@ -14,12 +14,12 @@ python src/validate.py data/supervised/split-v1/validation.bin local/validation/
 
 ## 训练时监测
 
-下次新实验可使用以下命令。每次快照评估都会把 validation/policy_loss、validation/wdl_loss、validation/loss、validation/top1 和目标熵等指标写入 TensorBoard，明细在实验目录的 logs/validation.log。省略 --validation 会保持原流程。
+提供 `--validation` 时，定期保存检查点和正常完成训练时保存快照并评估，结果写入实验目录的 `logs/validation.jsonl`。
 
 ```bash
-python src/main.py --run-name heldout-v1 \
-  --supervised data/supervised/split-v1/train.bin \
-  --validation data/supervised/split-v1/validation.bin
+python train/main.py supervised --run-name heldout-v1 \
+  --data data/supervised/train.bin \
+  --validation data/supervised/validation.bin
 ```
 
 Policy Loss 为合法动作内对 Pikafish 软标签的自然对数交叉熵。WDL Loss 使用原棋谱终局胜和负，按行棋方转换。总损失为两者之和。首选命中率按最大目标概率判断，接受并列最佳着。各项按局面数加权。验证使用 eval 模式，不翻转局面，不更新参数或批归一化统计量。
@@ -28,7 +28,7 @@ Policy Loss 为合法动作内对 Pikafish 软标签的自然对数交叉熵。W
 
 ```bash
 cargo build --release -p engine --example validation_search
-python src/search_validation.py data/supervised/split-v1 local/validation/weights/00085200.pt
+python src/search_validation.py data/supervised local/validation/weights/00085200.pt
 ```
 
 复盘时按当前引擎规则排除已经终局的记录，核对棋盘后，用固定种子 42 随机选 10,000 个局面。各设置从空树开始，使用相同的局面和权重。带噪声组沿用自对弈配置，噪声随已走步数衰减。噪声随机数由引擎生成，复测可能略有波动。搜索读取根访问数，已证明时沿用训练的证明着。真实自对弈会复用子树，两者可能有差异。
@@ -82,8 +82,8 @@ ce 对网络和搜索策略都混入 1% 合法着均匀分布，避免未访问�
 本地 local/validation/ 中的 loss.jsonl、search.jsonl、final_vs_base.json 和 results/ 分别保存历史损失、搜索对照、停训模型实战和 4090 实验结果。results/seed_42/low_mix_4096.pt 为推荐的候选权重，仅含模型。原检查点与实验权重分开保存。远端实验目录为 /root/autodl-tmp/chess50m/local/runs/ablation_179016，保留原始 frozen.bin、mix.bin、validation.bin、confirm.json。使用新输出目录或新种子重跑，避免读取先前的同名组。
 
 ```bash
-PYTHONPATH=src python scripts/policy_ablation.py "$D" "$BASE" --seed 42 --confirm "$D/confirm.json"
-PYTHONPATH=src python scripts/policy_ablation.py "$D" "$BASE" --seed 73
+PYTHONPATH=train python train/scripts/policy_ablation.py "$D" "$BASE" --seed 42 --confirm "$D/confirm.json"
+PYTHONPATH=train python train/scripts/policy_ablation.py "$D" "$BASE" --seed 73
 ```
 
 其中 D 指向上述四个数据文件所在目录，BASE 指向 85,200 步权重。固定池实验无法验证持续更新自对弈模型时的长期稳定性。建议下一轮单独测试滚动自对弈，保留固定基准、验证曲线和换色评测。

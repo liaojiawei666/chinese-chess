@@ -57,20 +57,20 @@ i7-14700KF，28 个逻辑核心，Rust Release，每档独立进程运行 30 秒
 
 ```bash
 # 不添加等待，测量含 Python 回调的 CPU 流水线
-PYTHONPATH=src .venv/bin/python scripts/benchmark_cpu.py
+PYTHONPATH=train .venv/bin/python train/scripts/benchmark_cpu.py
 
 # 使用本文 RTX 3070 Ti 的 BF16 网络计时，扫描不同并发局数
-PYTHONPATH=src .venv/bin/python scripts/benchmark_cpu.py --gpu-profile 3070ti \
+PYTHONPATH=train .venv/bin/python train/scripts/benchmark_cpu.py --gpu-profile 3070ti \
     --parallel-games 128 256 512 1024 2048 4096
 
 # 自定义满批推理耗时和单步训练耗时，先等待第一批真实训练样本
-PYTHONPATH=src .venv/bin/python scripts/benchmark_cpu.py --predict-ms 20 --train-ms 18 \
+PYTHONPATH=train .venv/bin/python train/scripts/benchmark_cpu.py --predict-ms 20 --train-ms 18 \
     --infer-batch 1024 --train-batch 256 --first-batch-timeout 120 --seconds 30
 ```
 
 推理与训练线程按提交顺序共享一条模拟 GPU 队列，通过睡眠模拟设备执行时间。3070 Ti 模式按实际批大小在 0、128、256、512、1024 间线性插值，超过 1024 后沿最后一段斜率外推。自定义参数分别覆盖对应的计时，推理耗时按实际局面数与批上限之比缩放。模拟不包含真实显存、传输或 GPU 内核并行行为。
 
-默认每步搜索 8 次，推理上限 1024，训练批次和样本帧均为 256。每档新建对局，预热 2 秒后测 5 秒，正反交替扫描 3 轮。可用 `--simulations 256` 对齐训练搜索深度，同时延长计时。随机种子只控制 Python 随机数。
+默认每步搜索 8 次，推理上限 1024，训练批次和样本帧均为 512。每档新建对局，预热 2 秒后测 5 秒，正反交替扫描 3 轮。可用 `--simulations 256` 对齐训练搜索深度，同时延长计时。随机种子只控制 Python 随机数。
 
 每行输出一条 JSON。按实际落子速度 `moves_s` 的中位数排名，同时给出达到峰值 95% 的最小已测并发局数。用 `positions_s` 和 `mean_batch` 查看推理吞吐与平均组批大小，`cpu_cores` 为进程 CPU 时间除以墙钟时间。只有终局后才会交付样本。若 `steps` 为零，该轮没有模拟训练负载。比较持续供样时应检查 `rounds_with_training`、每秒收样量 `received_s` 和含复用的训练吞吐 `train_sps`，必要时开启 `--first-batch-timeout`。
 
@@ -94,8 +94,8 @@ i7-14700KF，单进程，每步搜索 10,000 个节点，Hash 16 MiB。每档测
 在仓库根目录分别运行训练和推理。默认测试 128、256、512、1024，可追加 `--batch 128 512` 指定批次，或用 `--blocks 15 --channels 192` 切换网络。
 
 ```bash
-uv run scripts/benchmark_network.py train
-uv run scripts/benchmark_network.py infer
+PYTHONPATH=train uv run train/scripts/benchmark_network.py train
+PYTHONPATH=train uv run train/scripts/benchmark_network.py infer
 ```
 
 2026-12-16 本地 RTX 3070 Ti，10 块 × 128 通道，BF16 混合精度，channels_last。随机初始化模型，合成输入和标签预先放在 GPU。每档预热 10 批，再用 10 批估算迭代次数。每轮约 5 秒，轮次前后同步 CUDA，取 3 轮平均批耗时的中位数。显存为预热后 PyTorch 峰值分配量。
@@ -146,17 +146,17 @@ uv run scripts/benchmark_network.py infer
 纯强化默认计时 60 秒，支持用 `--seconds 120` 调整时长。指定 `--total-samples` 时改为按收样量结束，两个选项互斥。每 10 秒显示一次从启动至今的累计统计。计时结束后等待已提交的 GPU 工作完成，按实际耗时计算速度。
 
 ```bash
-uv run scripts/benchmark_pipeline.py supervised --train-batch 256 \
+PYTHONPATH=train uv run train/scripts/benchmark_pipeline.py supervised --train-batch 256 \
     --replay-buffer 8192 --total-samples 65536
-uv run scripts/benchmark_pipeline.py reinforcement
-uv run scripts/benchmark_pipeline.py reinforcement --train-batch 128 \
+PYTHONPATH=train uv run train/scripts/benchmark_pipeline.py reinforcement
+PYTHONPATH=train uv run train/scripts/benchmark_pipeline.py reinforcement --train-batch 128 \
     --infer-batch 256 --parallel-games 512 --simulations 128 \
     --replay-buffer 1024 --total-samples 2048
 ```
 
-- 纯监督默认读取 `data/supervised/split-v1/train.bin`，可用 `--data` 指定文件。首条红方编码为 0 时，计时前将所需样本转换到临时文件，原文件保持不变。若数据不足，按实际接收量统计。
+- 纯监督默认读取 `data/supervised/train.bin`，可用 `--data` 指定文件。首条红方编码为 0 时，计时前将所需样本转换到临时文件，原文件保持不变。若数据不足，按实际接收量统计。
 - 纯强化仅使用 Rust 自对弈，统计 MCTS、组批、推理、终局样本回传、回放采样和训练，计入首次等待。默认每步模拟 128 次，2048 局并发，推理上限 1024，`--frame-size` 默认每帧 256 条。可用 `--weights` 指定初始权重，默认随机初始化。
-- 两种模式默认训练批次 256、回放容量 8192、预热样本数为一个训练批次（可用 `--min-replay-size` 修改）。纯监督默认收样上限为 65536。计时从模型和优化器准备完毕开始，到最后一次更新完成为止。包含按正式间隔向推理线程发布权重，跳过评估、TensorBoard 和检查点写盘。
+- 两种模式默认训练批次 512、回放容量 8192、预热样本数为一个训练批次（可用 `--min-replay-size` 修改）。纯监督默认收样上限为 65536。计时从模型和优化器准备完毕开始，到最后一次更新完成为止。包含按正式间隔向推理线程发布权重，跳过评估、TensorBoard 和检查点写盘。
 - `moves` 为全部并发棋局的实际落子总数，红黑双方每走一步计一次，排除搜索中的试走。`moves_s` 为每秒实际落子数，包含尚未结束的棋局。计时结束时若尚未收到终局样本，训练吞吐为零，仍输出落子统计。
 - `new_samples_s` 为实际接收样本/s，`train_sps` 为复用后的训练样本/s。强化另报推理局面/s 和实际平均推理批次。短测容易受开局和终局交付延迟影响，比较稳态性能时应加大收样上限。
 
@@ -175,7 +175,7 @@ R 为残差块数（10），C 为主干通道数（128），S 为棋盘格数（
 | 单局面增量显存 I | 2 × [100S + max(3SC, SC + 128S + 2S²)] | 0.092 MiB |
 | 单局面总显存 | 2P + I | 6.33 MiB |
 
-按[当前网络结构](../src/network.py)估算，每次乘加计 2 FLOPs，每次模拟推理一个局面。显存公式以字节为单位，BF16 每个元素占 2 字节。
+按[当前网络结构](../train/model/resnet.py)估算，每次乘加计 2 FLOPs，每次模拟推理一个局面。显存公式以字节为单位，BF16 每个元素占 2 字节。
 
 #### 实测与折算
 
@@ -336,7 +336,7 @@ RTX 3070 Ti，BF16，第 59,471 步权重。推理每批调用一次 PyO3 扩展
 
 ```bash
 just sync
-PYTHONPATH=src OMP_NUM_THREADS=4 .venv/bin/python scripts/benchmark_gpu.py
+PYTHONPATH=train OMP_NUM_THREADS=4 .venv/bin/python train/scripts/benchmark_gpu.py
 ```
 
 - `train` 从 Rust 回放缓存获取真实监督样本，包含解码、增强、传输、前向、反向和优化器更新。

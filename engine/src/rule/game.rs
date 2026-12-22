@@ -81,7 +81,7 @@ impl ChessGame {
 
     /// 对已知合法走法提交一步棋并跳过裁决（游戏状态暂记为进行中）。
     /// 仅用于搜索树已缓存裁决的内部节点或允许在判和后继续回放的监督棋谱。
-    pub(crate) fn apply_legal_move_without_judge(
+    pub fn apply_legal_move_without_judge(
         &mut self,
         mv: Move,
     ) -> Result<GameStatus, MoveError> {

@@ -1,0 +1,17 @@
+[package]
+name = "chess-replay"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+engine = { path = "../.." }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+pyo3 = { version = "0.27", optional = true }
+
+[features]
+python = ["engine/python", "dep:pyo3"]
+
+[lib]
+crate-type = ["rlib", "cdylib"]

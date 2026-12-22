@@ -1,4 +1,4 @@
-use engine::inference::UniformEvaluator;
+use engine::player::UniformEvaluator;
 use engine::player::{MctsPlayer, MctsPlayerConfig};
 use engine::rule::{ChessGame, Color};
 use engine::selfplay::play_one_game;
@@ -49,7 +49,7 @@ async fn test_mcts_policy_target_legal_only() {
         let sum: f32 = sample.policy.iter().map(|(_, p)| p).sum();
         assert!((sum - 1.0).abs() < 1e-5);
         for (action, prob) in sample.policy {
-            assert!(sample.input.legal_moves.contains(&action));
+            assert!(sample.input.legal_actions.contains(&action));
             assert!((0.0..=1.0).contains(&prob));
         }
     }
@@ -110,7 +110,11 @@ async fn new_game_resets_search_statistics() {
         .select_move(&mut ChessGame::start_pos())
         .await
         .unwrap();
-    let total_visits: u32 = player.policy_edges().iter().map(|(_, count, _)| count).sum();
+    let total_visits: u32 = player
+        .policy_edges()
+        .iter()
+        .map(|(_, count, _)| count)
+        .sum();
     assert_eq!(total_visits, 8);
 }
 

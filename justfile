@@ -7,10 +7,11 @@ train *args: sync
     .venv/bin/python train/main.py "$@"
 
 validate *args: sync
-    .venv/bin/python train/validate.py "$@"
+    PYTHONPATH=train .venv/bin/python -m training.validation "$@"
 
-eval *args: sync
-    .venv/bin/python eval/main.py "$@"
+eval *args:
+    uv sync --locked --group eval
+    PYTHONPATH=train .venv/bin/python train/scripts/eval.py "$@"
 
 test: test-rust test-python
 
@@ -21,10 +22,11 @@ test-python: sync
     .venv/bin/python -m pytest
 
 export-onnx *args:
-    uv run --with onnx python scripts/export_onnx.py "$@"
+    PYTHONPATH=train uv run --with onnx python train/scripts/export_onnx.py "$@"
 
 play *args:
-    cargo run --release -p play -- "$@"
+    uv sync --locked --group play --inexact
+    PYTHONPATH=train .venv/bin/python -m play.main "$@"
 
 sync:
     uv sync --locked --group dev

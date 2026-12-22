@@ -1,8 +1,8 @@
 use rand::distr::{Distribution, weighted::WeightedIndex};
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 
+use super::Evaluator;
 use super::mcts::{Mcts, Outcome, RootNoise, SearchResult};
-use crate::inference::Evaluator;
 use crate::rule::{ChessGame, Move};
 
 #[derive(Clone, Copy, serde::Deserialize)]
@@ -124,13 +124,7 @@ impl<E: Evaluator> MctsPlayer<E> {
         });
         let result = self
             .mcts
-            .search(
-                game,
-                simulations,
-                config.c_puct,
-                &mut self.evaluator,
-                noise,
-            )
+            .search(game, simulations, config.c_puct, &mut self.evaluator, noise)
             .await?;
         self.last_search_full = is_full;
         self.policy_edges = match result {

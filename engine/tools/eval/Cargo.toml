@@ -1,0 +1,22 @@
+[package]
+name = "eval"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+engine = { path = "../.." }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[features]
+python = ["engine/python", "dep:pyo3"]
+
+[dependencies.pyo3]
+version = "0.27"
+optional = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]

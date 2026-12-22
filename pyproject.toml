@@ -7,18 +7,20 @@ dependencies = [
     "numpy<2",
     "torch>=2.11,<2.12",
     "einops>=0.8.2",
-    "chess-eval",
+    "chess-replay",
 ]
 
 [dependency-groups]
+eval = ["chess-eval"]
+play = ["fastapi", "uvicorn"]
 dev = [
     "pytest",
 ]
 
 [tool.pytest.ini_options]
 cache_dir = "local/pytest_cache"
-pythonpath = ["train"]
-testpaths = ["tests"]
+pythonpath = [".", "train"]
+testpaths = ["train/tests", "exp/tests"]
 
 [build-system]
 requires = ["maturin>=1.9,<2"]
@@ -43,7 +45,8 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [tool.uv.sources]
-chess-eval = { path = "eval" }
+chess-eval = { path = "engine/tools/eval" }
+chess-replay = { path = "engine/tools/replay" }
 torch = [
     { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
 ]

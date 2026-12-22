@@ -69,7 +69,7 @@ impl std::fmt::Display for Move {
 
 impl Move {
     /// UCI 从红方底线向上数行，棋盘坐标从黑方底线向下数行。
-    pub(crate) fn uci_bytes(self) -> [u8; 4] {
+    pub fn uci_bytes(self) -> [u8; 4] {
         [
             b'a' + self.from.x() as u8,
             b'9' - self.from.y() as u8,

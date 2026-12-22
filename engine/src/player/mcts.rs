@@ -3,7 +3,8 @@ use rand_distr::{Distribution, Gamma};
 
 use crate::rule::{ChessGame, Color, GameStatus, Move};
 
-use crate::inference::{Evaluator, EncodedPosition};
+use super::Evaluator;
+use crate::data::{ModelInput, RECENT_MOVE_LIMIT};
 
 pub struct RootNoise<'a> {
     /// 根节点狄利克雷噪声的浓度参数。
@@ -56,7 +57,7 @@ pub struct EdgeStats {
 
 enum Leaf {
     Proven(Proof),
-    Pending(Vec<Move>, EncodedPosition),
+    Pending(Vec<Move>, ModelInput),
 }
 
 impl Leaf {
@@ -77,15 +78,15 @@ impl Leaf {
             });
         }
 
-        let position = EncodedPosition::from_game(game, &moves);
-        Self::Pending(moves, position)
+        let input = ModelInput::new(game.board(), game.recent_moves(RECENT_MOVE_LIMIT), &moves);
+        Self::Pending(moves, input)
     }
 
     async fn expand(self, evaluator: &mut impl Evaluator) -> anyhow::Result<(Node, f32)> {
         match self {
             Self::Proven(proof) => Ok((Node::proven(proof), proof.outcome.value())),
-            Self::Pending(moves, position) => {
-                let response = evaluator.evaluate(position).await?;
+            Self::Pending(moves, input) => {
+                let response = evaluator.evaluate(input).await?;
                 Ok((Node::new(moves, response.legal_action_prob), response.value))
             }
         }
@@ -335,11 +336,6 @@ impl Mcts {
     }
 }
 
-/// 将终局状态转换为指定行棋方视角的价值。
-pub(crate) fn compute_terminal_value(status: GameStatus, side_to_move: Color) -> f32 {
-    terminal_outcome(status, side_to_move).value()
-}
-
 fn terminal_outcome(status: GameStatus, side_to_move: Color) -> Outcome {
     match status {
         GameStatus::Win { winner, .. } if winner == side_to_move => Outcome::Win,
@@ -352,7 +348,7 @@ fn terminal_outcome(status: GameStatus, side_to_move: Color) -> Outcome {
 #[cfg(test)]
 mod solver_tests {
     use super::*;
-    use crate::inference::UniformEvaluator;
+    use crate::player::UniformEvaluator;
 
     #[test]
     fn proof_requires_all_replies_except_for_a_winning_move() {
@@ -393,7 +389,7 @@ mod solver_tests {
     async fn mate_is_proven_without_simulation_or_evaluation() {
         struct NoEvaluation;
         impl Evaluator for NoEvaluation {
-            async fn evaluate(&self, _: EncodedPosition) -> anyhow::Result<crate::inference::Evaluation> {
+            async fn evaluate(&self, _: ModelInput) -> anyhow::Result<crate::data::ModelOutput> {
                 panic!("mate should skip evaluation")
             }
         }
